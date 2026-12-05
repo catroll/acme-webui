@@ -111,6 +111,8 @@ type harness struct {
 	state  string
 	config string
 	notify *notifyRecorder
+	csrfMu sync.Mutex
+	csrf   string
 }
 
 func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
@@ -337,9 +339,40 @@ func (h *harness) get(path string) (*http.Response, string) {
 	return h.do(http.MethodGet, path, nil, nil)
 }
 
-// post sends a same-origin form submission.
+// token returns the CSRF token the server handed out with a page, and the
+// matching cookie value. It is fetched once per harness.
+func (h *harness) token() string {
+	h.t.Helper()
+	h.csrfMu.Lock()
+	defer h.csrfMu.Unlock()
+	if h.csrf != "" {
+		return h.csrf
+	}
+	resp, _ := h.get("/")
+	for _, c := range resp.Cookies() {
+		if c.Name == csrfCookie {
+			h.csrf = c.Value
+			break
+		}
+	}
+	if h.csrf == "" {
+		h.t.Fatal("no CSRF cookie in the page response")
+	}
+	return h.csrf
+}
+
+// post sends a same-origin form submission with the CSRF token every browser
+// would send.
 func (h *harness) post(path string, form url.Values) (*http.Response, string) {
-	return h.do(http.MethodPost, path, form, map[string]string{"Origin": "https://acme.test"})
+	if form == nil {
+		form = url.Values{}
+	}
+	token := h.token()
+	form.Set("csrf", token)
+	return h.do(http.MethodPost, path, form, map[string]string{
+		"Origin": "https://acme.test",
+		"Cookie": csrfCookie + "=" + token,
+	})
 }
 
 func (h *harness) waitJob(id int64) history.Job {

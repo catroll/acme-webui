@@ -28,6 +28,7 @@
               <td class="text-end">
                 <form method="post" action="/dns/{{.Hook}}/import" class="d-inline"
                       data-confirm="Copy the {{.Hook}} credentials from acme.sh account.conf into the panel config?">
+          {{template "csrf" $}}
                   <button class="btn btn-sm btn-outline-primary" type="submit">Import</button>
                 </form>
               </td>
@@ -61,11 +62,13 @@
               <td class="text-end text-nowrap">
                 <a class="btn btn-sm btn-outline-secondary" href="/dns?hook={{.Hook}}">Edit</a>
                 <form method="post" action="/dns/{{.Hook}}/import" class="d-inline">
+          {{template "csrf" $}}
                   <button class="btn btn-sm btn-outline-primary" type="submit"
                           data-confirm="Copy the {{.Hook}} credentials found in acme.sh account.conf into the config file?">Import</button>
                 </form>
                 <form method="post" action="/dns/{{.Hook}}/delete" class="d-inline"
                       data-confirm="Delete the stored credentials for {{.Hook}}?">
+          {{template "csrf" $}}
                   <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
                 </form>
               </td>
@@ -111,6 +114,7 @@
           <a class="btn btn-sm btn-outline-secondary" href="/dns">Close</a>
         </div>
         <form method="post" action="/dns" class="vstack gap-3">
+          {{template "csrf" $}}
           <input type="hidden" name="hook" value="{{.Selected.Name}}">
           {{if .Selected.Options}}
           <div class="row g-2">

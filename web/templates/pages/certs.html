@@ -5,6 +5,7 @@
       <div class="card-header">New certificate</div>
       <div class="card-body">
         <form method="post" action="/certs" class="vstack gap-3" id="issueForm">
+          {{template "csrf" $}}
           <div>
             <label class="form-label" for="domain">Domain</label>
             <input class="form-control" id="domain" name="domain" required
@@ -103,6 +104,7 @@
               <td class="small">{{at .RenewAt}}</td>
               <td class="text-end text-nowrap">
                 <form method="post" action="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}/renew" class="d-inline">
+          {{template "csrf" $}}
                   <button class="btn btn-sm btn-outline-primary" type="submit">Renew</button>
                 </form>
                 <a class="btn btn-sm btn-outline-secondary" href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">Details</a>

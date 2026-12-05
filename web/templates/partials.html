@@ -1,3 +1,5 @@
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+
 {{define "flash"}}{{if .FlashMsg}}
 <div class="alert alert-{{if eq .FlashKind ""}}info{{else}}{{.FlashKind}}{{end}} alert-dismissible fade show" role="alert">
   {{.FlashMsg}}

@@ -40,7 +40,7 @@ func TestPagesRender(t *testing.T) {
 		}
 		for _, want := range tc.contains {
 			if !strings.Contains(body, want) {
-				t.Errorf("GET %s: body does not contain %q", tc.path, want)
+				t.Errorf("GET %s: body does not contain %q; body starts: %.400s", tc.path, want, body)
 			}
 		}
 	}
@@ -110,22 +110,72 @@ func TestFileDownloadAndTraversal(t *testing.T) {
 
 func TestCrossOriginRejected(t *testing.T) {
 	h := newHarness(t, nil)
-	form := url.Values{"domain": {"new.example"}, "dns_hook": {"dns_ali"}, "key_length": {"ec-256"}, "server": {"letsencrypt"}}
-
-	resp, _ := h.do(http.MethodPost, "/certs", form, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("missing Origin: status %d, want 403", resp.StatusCode)
+	token := h.token()
+	cookie := csrfCookie + "=" + token
+	base := url.Values{"domain": {"new.example"}, "dns_hook": {"dns_ali"}, "key_length": {"ec-256"}, "server": {"letsencrypt"}}
+	withToken := func() url.Values {
+		form := url.Values{}
+		for k, v := range base {
+			form[k] = v
+		}
+		form.Set("csrf", token)
+		return form
 	}
-	resp, _ = h.do(http.MethodPost, "/certs", form, map[string]string{"Origin": "https://evil.example"})
+
+	// No token: rejected even though the Origin looks right.
+	resp, _ := h.do(http.MethodPost, "/certs", base, map[string]string{"Origin": "https://acme.test"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("missing token: status %d, want 403", resp.StatusCode)
+	}
+	// Valid token but a foreign Origin: rejected as defence in depth.
+	resp, _ = h.do(http.MethodPost, "/certs", withToken(), map[string]string{
+		"Origin": "https://evil.example", "Cookie": cookie,
+	})
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("foreign Origin: status %d, want 403", resp.StatusCode)
 	}
-	resp, _ = h.do(http.MethodPost, "/certs", form, map[string]string{"Referer": "https://acme.test/certs"})
+	// Valid token and no Origin at all: this is what Safari does for a
+	// same-origin form POST, and it must be accepted.
+	resp, _ = h.do(http.MethodPost, "/certs", withToken(), map[string]string{"Cookie": cookie})
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Errorf("same-origin Referer: status %d, want 303", resp.StatusCode)
+		t.Errorf("token without Origin: status %d, want 303", resp.StatusCode)
 	}
 	if n := h.jobCount(); n != 1 {
-		t.Errorf("jobs created = %d, want 1 (only the same-origin request may submit)", n)
+		t.Errorf("jobs created = %d, want 1 (only the tokened request may submit)", n)
+	}
+}
+
+func TestCSRFTokenValidation(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, _ := h.get("/")
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == csrfCookie {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no CSRF cookie")
+	}
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || len(cookie.Value) < 32 {
+		t.Errorf("weak cookie: %+v", cookie)
+	}
+
+	form := url.Values{"hook": {"dns_ali"}, "cred_Ali_Key": {"x"}, "csrf": {cookie.Value}}
+	// Matching token and cookie: accepted.
+	if resp, _ := h.do(http.MethodPost, "/dns", form, map[string]string{"Cookie": cookie.Name + "=" + cookie.Value}); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("matching token: status %d", resp.StatusCode)
+	}
+	// Token in the form but a different cookie: rejected.
+	if resp, _ := h.do(http.MethodPost, "/dns", form, map[string]string{"Cookie": csrfCookie + "=another-value-0123456789abcdef"}); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("cookie mismatch: status %d", resp.StatusCode)
+	}
+	// Token without the cookie: rejected (the server mints a new token).
+	if resp, _ := h.do(http.MethodPost, "/dns", form, nil); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("missing cookie: status %d", resp.StatusCode)
+	}
+	if len(h.cfg.Current().DNSProviders) != 1 {
+		t.Errorf("providers = %+v", h.cfg.Current().DNSProviders)
 	}
 }
 

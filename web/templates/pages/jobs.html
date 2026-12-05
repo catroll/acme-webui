@@ -85,6 +85,7 @@
         </p>
         <form method="post" action="/jobs" class="vstack gap-2"
               data-confirm="Start a renewal check for every certificate now?">
+          {{template "csrf" $}}
           <div class="form-check">
             <input class="form-check-input" type="checkbox" id="forceAll" name="force">
             <label class="form-check-label small" for="forceAll">force re-issue even when not due</label>

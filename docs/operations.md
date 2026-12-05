@@ -192,10 +192,15 @@ credential value is replaced by `***` before the log is written.
 
 ### Controls implemented
 
-- **CSRF:** every unsafe method requires an `Origin` (or, failing that,
-  `Referer`) matching `auth.allowed_origins` or the request host; a missing or
-  foreign origin is 403. Cookies are `HttpOnly`/`SameSite=Lax` and only carry a
-  flash message.
+- **CSRF:** every page carries a random token in an `HttpOnly`, `SameSite=Lax`
+  cookie and in a hidden field of every form; a mutation must present both and
+  they must match. A cross-site page cannot read the cookie, and `SameSite=Lax`
+  keeps it off cross-site POSTs. When an `Origin` header is present it must also
+  match `auth.allowed_origins` or the request host, as defence in depth. The
+  earlier Origin-only check rejected legitimate same-origin posts from browsers
+  that omit `Origin` (Safari does on same-origin form POSTs), because
+  `Referrer-Policy: no-referrer` also removed the `Referer` fallback; the token
+  no longer depends on either header. The cookie carries no identity.
 - **Fail closed:** `require_identity_header: true` turns "the proxy lost its
   auth wiring" into 403 instead of an open panel.
 - **Headers:** `nosniff`, `DENY` framing, `no-referrer`, a self-only CSP
@@ -274,6 +279,10 @@ make check        # gofmt, ASCII check, go vet, go test ./...
   applied, no horizontal overflow at 1440 px, the provider filter narrows 169
   options, a cancelled confirm prevents submission, a queued job page polls its
   status endpoint, and there are no console errors.
+- CSRF protection was checked live through loopback: a POST without the token
+  returned 403, the same POST with the token and no `Origin` header (the Safari
+  case) returned 303 and wrote the provider, and the delete with the token
+  returned 303 with the config back to an empty list.
 - The installer was run in user mode on the reference host (twice, to check
   idempotency): config left untouched on the second run, service active,
   loopback `GET /` 403 without the identity header and 200 with it, the proxy
@@ -293,7 +302,8 @@ make check        # gofmt, ASCII check, go vet, go test ./...
 | Symptom | Check |
 |---|---|
 | 403 "no authenticated identity" | the proxy has no `forward_auth` for this host, or `auth.identity_header` does not match what it injects |
-| 403 "cross-origin request" | the public URL is missing from `auth.allowed_origins`, or you POSTed with curl without an `Origin` header |
+| 403 "invalid or missing CSRF token" | reload the page (an old form predates the cookie) or enable cookies for the panel; a scripted POST needs the `csrf` field and the `acme_webui_csrf` cookie from a page load |
+| 403 "cross-origin request" | an `Origin` header was present but is not in `auth.allowed_origins`; add the public URL |
 | `config ...: field ... not found` | a typo in the config file fails at startup by design; fix or remove the key |
 | `permission denied` on the config | it must be mode 0600 and owned by the service user |
 | 'acme.sh --list failed' | `acme.home`/`acme.command` wrong, or the unit cannot execute acme.sh |

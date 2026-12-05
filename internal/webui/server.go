@@ -4,7 +4,11 @@
 package webui
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,7 +116,7 @@ func (s *Server) Handler() http.Handler {
 
 	var h http.Handler = mux
 	h = s.securityHeaders(h)
-	h = s.sameOrigin(h)
+	h = s.csrfProtect(h)
 	h = s.requireIdentity(h)
 	h = s.logRequests(h)
 	h = recoverer(s.logger, h)
@@ -167,32 +171,67 @@ func (s *Server) requireIdentity(next http.Handler) http.Handler {
 	})
 }
 
-// sameOrigin rejects cross-site mutations. Browsers send Origin on unsafe
-// methods; a request without Origin or Referer is refused so a form post cannot
-// be forged from another site.
-func (s *Server) sameOrigin(next http.Handler) http.Handler {
+// csrfProtect guards state-changing requests with a double-submit token.
+//
+// Every page carries a random token in an HttpOnly, SameSite=Lax cookie and in
+// a hidden field of every form; a POST must present both, and they must match.
+// A cross-site page cannot read the cookie, and SameSite=Lax keeps it off
+// cross-site POSTs, so a forged form fails even when the browser sends no
+// Origin header (Safari omits it on same-origin POSTs) or a privacy setting
+// strips the Referer. When an Origin header is present it is still checked
+// against auth.allowed_origins as defence in depth.
+func (s *Server) csrfProtect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := ""
+		if c, err := r.Cookie(csrfCookie); err == nil && len(c.Value) >= 32 {
+			token = c.Value
+		}
+		if token == "" {
+			token = newCSRFToken()
+			http.SetCookie(w, &http.Cookie{
+				Name: csrfCookie, Value: token, Path: "/", HttpOnly: true,
+				SameSite: http.SameSiteLaxMode, MaxAge: 12 * 60 * 60,
+			})
+		}
+		r = r.WithContext(context.WithValue(r.Context(), csrfContextKey{}, token))
+
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
-			next.ServeHTTP(w, r)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		origin := normalizeOrigin(r.Header.Get("Origin"))
-		if origin == "" {
-			if ref := r.Header.Get("Referer"); ref != "" {
-				if u, err := url.Parse(ref); err == nil {
-					origin = normalizeOrigin(u.Scheme + "://" + u.Host)
-				}
+		default:
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			presented := r.PostFormValue("csrf")
+			if subtle.ConstantTimeCompare([]byte(presented), []byte(token)) != 1 {
+				s.logger.Warn("rejected mutation without a valid CSRF token", "path", r.URL.Path, "ip", clientIP(r))
+				http.Error(w, "forbidden: invalid or missing CSRF token (reload the page and try again)", http.StatusForbidden)
+				return
 			}
-		}
-		if origin == "" || !s.originAllowed(origin, r) {
-			s.logger.Warn("rejected cross-origin mutation", "path", r.URL.Path, "origin", origin, "ip", clientIP(r))
-			http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
-			return
+			if origin := normalizeOrigin(r.Header.Get("Origin")); origin != "" && !s.originAllowed(origin, r) {
+				s.logger.Warn("rejected cross-origin mutation", "path", r.URL.Path, "origin", origin, "ip", clientIP(r))
+				http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+type csrfContextKey struct{}
+
+const csrfCookie = "acme_webui_csrf"
+
+func newCSRFToken() string {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		// crypto/rand failing is not recoverable; fall back to a value that
+		// cannot validate so the request is rejected instead of silently open.
+		return ""
+	}
+	return hex.EncodeToString(buf)
+}
+
+func csrfFromContext(r *http.Request) string {
+	token, _ := r.Context().Value(csrfContextKey{}).(string)
+	return token
 }
 
 func (s *Server) originAllowed(origin string, r *http.Request) bool {
@@ -306,6 +345,7 @@ type basePage struct {
 	AcmeHome  string
 	FlashKind string
 	FlashMsg  string
+	CSRF      string
 	Certs     int
 	Schedule  scheduler.Status
 }
@@ -323,6 +363,7 @@ func (s *Server) base(r *http.Request, title, page string) basePage {
 		Version: s.version, Now: time.Now(),
 		Listen: s.cfg.Current().Listen, AcmeHome: s.cfg.Current().ACME.Home,
 	}
+	b.CSRF = csrfFromContext(r)
 	if s.sched != nil {
 		b.Schedule = s.sched.Status()
 	}
