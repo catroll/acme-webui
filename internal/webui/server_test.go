@@ -45,6 +45,38 @@ func TestPagesRender(t *testing.T) {
 	}
 }
 
+func TestThemeControlAndAssets(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, body := h.get("/certs")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		`/static/theme.js`,
+		`data-theme-label`,
+		`data-theme-choice="light"`,
+		`data-theme-choice="dark"`,
+		`data-theme-choice="auto"`,
+		`aria-label="Color theme"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page does not contain %q", want)
+		}
+	}
+	resp, js := h.get("/static/theme.js")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("theme.js status %d", resp.StatusCode)
+	}
+	for _, want := range []string{"acme-webui-theme", "prefers-color-scheme", "data-bs-theme"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("theme.js does not contain %q", want)
+		}
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("theme.js content type %q", ct)
+	}
+}
+
 func TestCertNotFound(t *testing.T) {
 	h := newHarness(t, nil)
 	resp, body := h.get("/certs/missing.example/rsa")

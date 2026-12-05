@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}} &middot; acme-webui</title>
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="/static/app.css">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
@@ -15,6 +16,18 @@
     <a class="navbar-brand fw-semibold" href="/">
       <span class="brand-mark">acme</span><span class="text-body-secondary">/webui</span>
     </a>
+    <div class="dropdown order-lg-last ms-auto ms-lg-3">
+      <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button"
+              id="themeMenu" data-bs-toggle="dropdown" aria-expanded="false"
+              aria-label="Color theme">
+        <span class="d-none d-sm-inline">Theme: </span><span data-theme-label>Auto</span>
+      </button>
+      <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="themeMenu">
+        <li><button class="dropdown-item" type="button" data-theme-choice="light" role="menuitemradio" aria-checked="false">Light</button></li>
+        <li><button class="dropdown-item" type="button" data-theme-choice="dark" role="menuitemradio" aria-checked="false">Dark</button></li>
+        <li><button class="dropdown-item" type="button" data-theme-choice="auto" role="menuitemradio" aria-checked="true">Auto</button></li>
+      </ul>
+    </div>
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"
             aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
       <span class="navbar-toggler-icon"></span>
@@ -29,7 +42,7 @@
         <li class="nav-item"><a class="nav-link {{if eq .Page "logs"}}active{{end}}" href="/logs">Logs</a></li>
         <li class="nav-item"><a class="nav-link {{if eq .Page "settings"}}active{{end}}" href="/settings">Settings</a></li>
       </ul>
-      <span class="navbar-text small text-body-secondary">
+      <span class="navbar-text small text-body-secondary ms-lg-3">
         {{if .Identity}}<span class="me-2">{{.Identity}}</span>{{end}}
         <code class="text-body-tertiary">{{.Version}}</code>
       </span>

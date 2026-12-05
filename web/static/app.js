@@ -4,6 +4,32 @@
 (function () {
   'use strict';
 
+  // Color theme: the saved choice is applied by theme.js in <head>; here we
+  // wire the menu, keep the button label in step and mark the active option.
+  var theme = window.acmeTheme;
+  if (theme) {
+    var label = document.querySelector('[data-theme-label]');
+    var choices = Array.prototype.slice.call(document.querySelectorAll('[data-theme-choice]'));
+    var render = function () {
+      var current = theme.mode();
+      if (label) {
+        label.textContent = current.charAt(0).toUpperCase() + current.slice(1);
+      }
+      choices.forEach(function (button) {
+        var active = button.getAttribute('data-theme-choice') === current;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+    };
+    choices.forEach(function (button) {
+      button.addEventListener('click', function () {
+        theme.set(button.getAttribute('data-theme-choice'));
+      });
+    });
+    document.addEventListener('acme-theme-change', render);
+    render();
+  }
+
   // Confirmation prompts for destructive forms.
   document.querySelectorAll('form[data-confirm]').forEach(function (form) {
     form.addEventListener('submit', function (event) {
