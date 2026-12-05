@@ -1,0 +1,77 @@
+# acme-webui configuration.
+#
+# Precedence, low to high: built-in defaults < this file < environment
+# variables < CLI flags. Unknown keys fail at startup, so a typo is an error
+# instead of a silently ignored setting. Copy this file to acme-webui.yaml and
+# edit it; the shipped defaults are the values shown below.
+
+# Loopback only: authentication happens at the reverse proxy. If you change
+# this to a public address, put something in front of it.
+listen: 127.0.0.1:8796
+
+# SQLite database, job logs and credential files live here (created 0700).
+data_dir: .data
+
+acme:
+  # The acme.sh installation this panel drives. Certificates and their
+  # configuration are read from here and never copied.
+  home: /home/catroll/.acme.sh
+  # Empty means <home>/acme.sh.
+  command: ""
+  # Passed to every invocation with --log. The same file is shown in the Logs
+  # page and is what makes cron-driven renewals visible.
+  log_file: /home/catroll/.acme.sh/acme.sh.log
+  # One acme.sh invocation may not run longer than this.
+  timeout: 10m
+  # Used when the issue form leaves the field empty.
+  default_ca: letsencrypt
+  default_key_length: ec-256
+  # Rotate the acme.sh log when it exceeds this size; three copies are kept
+  # (.1 .2 .3). acme.sh appends per write, so renaming is safe.
+  max_log_bytes: 5242880
+  rotate_log: true
+
+# The in-app renewal scheduler. Leave it disabled when the host crontab owns
+# renewals; the panel then reports the crontab entry and its next run instead.
+schedule:
+  enabled: false
+  cron: "10 21 * * *"
+  # Any IANA name, or "Local".
+  timezone: Asia/Shanghai
+
+auth:
+  # Header the reverse proxy sets after authenticating the caller. It is shown
+  # in the UI and recorded on jobs; it is not verified by the panel itself.
+  identity_header: Remote-User
+  # Fail closed when the header is missing. Enable this in production: a proxy
+  # misconfiguration then returns 403 instead of an open panel.
+  require_identity_header: true
+  # Browser origins allowed to submit forms (CSRF defence). Add the public URL
+  # the proxy serves. Same-host origins are always accepted.
+  allowed_origins:
+    - https://acme.eqr.hosts.d3v.cn
+
+notify:
+  # Only "ntfy" is implemented; leave empty to disable push.
+  provider: ntfy
+  ntfy:
+    base_url: https://ntfy.sh
+    # The credential may also come from the Notifications page, which stores it
+    # in data_dir/secrets/ntfy.env (0600). A token from the environment wins.
+    topic: ""
+    token: ""
+    priority: default
+    # Push "skipped, not due" results too. Off: a daily message is noise.
+    on_skipped: false
+
+log:
+  # debug | info | warn | error
+  level: info
+  # json | text
+  format: json
+
+# Environment variables (override the file):
+#   ACME_WEBUI_CONFIG, ACME_WEBUI_LISTEN, ACME_WEBUI_DATA_DIR,
+#   ACME_WEBUI_ACME_HOME, ACME_WEBUI_ACME_LOG, ACME_WEBUI_NTFY_URL,
+#   ACME_WEBUI_NTFY_TOPIC, ACME_WEBUI_NTFY_TOKEN, ACME_WEBUI_LOG_LEVEL,
+#   ACME_WEBUI_SCHEDULE_ENABLED

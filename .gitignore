@@ -1,0 +1,13 @@
+# Build output
+/bin/
+
+# Local runtime state: SQLite database, job logs, 0600 credential files
+/.data/
+
+# Machine-local configuration; acme-webui.example.yaml is the committed copy
+/acme-webui.yaml
+
+# Editor and OS noise
+/.cache/
+*.swp
+.DS_Store

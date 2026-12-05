@@ -1,0 +1,20 @@
+{{define "content"}}
+<div class="row justify-content-center">
+  <div class="col-12 col-lg-7">
+    <div class="card border-danger-subtle">
+      <div class="card-body">
+        <div class="d-flex align-items-baseline gap-3 mb-2">
+          <span class="display-6 text-danger-emphasis">{{.Status}}</span>
+          <span class="h5 mb-0 text-body-secondary">{{.Title}}</span>
+        </div>
+        <p class="mb-4">{{.Message}}</p>
+        <div class="d-flex gap-2">
+          <a class="btn btn-primary" href="/">Overview</a>
+          <a class="btn btn-outline-secondary" href="/certs">Certificates</a>
+          <a class="btn btn-outline-secondary" href="/jobs">Jobs</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

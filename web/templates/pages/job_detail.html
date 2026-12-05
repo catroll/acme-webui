@@ -1,0 +1,57 @@
+{{define "content"}}
+<div class="row g-4">
+  <div class="col-12 col-xl-8">
+    <div class="card">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span>Job #{{.Job.ID}} · {{jobKindLabel .Job.Kind}}</span>
+        <span>{{template "jobStatus" .Job.Status}}</span>
+      </div>
+      <div class="card-body">
+        {{if .Polling}}
+        <div class="alert alert-info d-flex align-items-center gap-2 py-2" data-job-poll="/jobs/{{.Job.ID}}/status" role="status">
+          <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+          <span>The job is {{.Job.Status}}. The page refreshes automatically when it finishes.</span>
+        </div>
+        {{end}}
+        <div class="table-responsive">
+          <table class="table table-sm mb-0">
+            <tbody>
+              <tr><th class="w-25">Certificate</th><td>{{if .Job.Domain}}<a href="/certs/{{.Job.Domain}}/{{if .Job.ECC}}ecc{{else}}rsa{{end}}">{{.Job.Domain}}</a>{{else}}—{{end}}</td></tr>
+              <tr><th>Kind</th><td>{{jobKindLabel .Job.Kind}}{{if .Job.Force}} <span class="badge text-bg-warning">force</span>{{end}}</td></tr>
+              <tr><th>Trigger</th><td>{{.Job.Trigger}}{{if .Job.Actor}} · {{.Job.Actor}}{{end}}</td></tr>
+              <tr><th>Created</th><td>{{at .Job.CreatedAt}}</td></tr>
+              <tr><th>Started</th><td>{{at .Job.StartedAt}}</td></tr>
+              <tr><th>Finished</th><td>{{at .Job.FinishedAt}}</td></tr>
+              <tr><th>Exit code</th><td><code>{{.Job.ExitCode}}</code> <span class="small text-body-secondary">(2 means “not due”, not an error)</span></td></tr>
+              <tr><th>Summary</th><td>{{if .Job.Summary}}{{.Job.Summary}}{{else}}<span class="text-body-tertiary">—</span>{{end}}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card-footer d-flex justify-content-between align-items-center">
+        <a class="btn btn-sm btn-outline-secondary" href="/jobs">All jobs</a>
+        {{if not .Polling}}<a class="btn btn-sm btn-outline-primary" href="/jobs/{{.Job.ID}}/log">Download log</a>{{end}}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-xl-4">
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Log</span>
+        {{if .Job.LogPath}}<code class="small text-body-tertiary">{{.Job.LogPath}}</code>{{end}}
+      </div>
+      <div class="card-body p-0">
+        {{if .Log}}
+        <pre class="job-log mb-0">{{.Log}}</pre>
+        {{else}}
+        <div class="p-3">{{template "empty" "The log appears when the job finishes."}}</div>
+        {{end}}
+      </div>
+    </div>
+    <p class="small text-body-secondary mt-3 mb-0">
+      Credentials are redacted from the log before it is written.
+    </p>
+  </div>
+</div>
+{{end}}

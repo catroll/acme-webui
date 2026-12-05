@@ -1,0 +1,43 @@
+# Rendered into ~/.config/systemd/user/acme-webui.service by scripts/install.sh.
+# Source of truth is this file; edit here, then re-run the installer.
+[Unit]
+Description=acme-webui — acme.sh certificate panel
+Documentation=file://%h/Projects/Mine/acme-webui/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/Mine/acme-webui
+# acme.sh derives paths from HOME; the unit's default HOME is unset.
+Environment=HOME=%h
+Environment=ACME_WEBUI_CONFIG=%h/Projects/Mine/acme-webui/acme-webui.yaml
+# systemd creates and owns the state directory, so it always exists before the
+# sandbox is set up. The config's data_dir (./.data) is the local-dev default.
+StateDirectory=acme-webui
+StateDirectoryMode=0700
+Environment=ACME_WEBUI_DATA_DIR=%S/acme-webui
+ExecStart=%h/Projects/Mine/acme-webui/bin/acme-webui
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+
+# The panel writes only its state directory (StateDirectory above) and acme.sh's
+# home (certificates, account.conf, the log). Everything else is read-only. It
+# never needs root.
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.acme.sh
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

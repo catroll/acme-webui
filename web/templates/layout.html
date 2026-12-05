@@ -1,0 +1,62 @@
+{{define "layout"}}<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · acme-webui</title>
+  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="visually-hidden-focusable position-absolute top-0 start-0 m-2 btn btn-sm btn-primary" href="#main">Skip to content</a>
+<nav class="navbar navbar-expand-lg bg-body-tertiary border-bottom sticky-top">
+  <div class="container-fluid">
+    <a class="navbar-brand fw-semibold" href="/">
+      <span class="brand-mark">acme</span><span class="text-body-secondary">/webui</span>
+    </a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"
+            aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="mainNav">
+      <ul class="navbar-nav me-auto">
+        <li class="nav-item"><a class="nav-link {{if eq .Page "dashboard"}}active{{end}}" href="/">Overview</a></li>
+        <li class="nav-item"><a class="nav-link {{if eq .Page "certs"}}active{{end}}" href="/certs">Certificates</a></li>
+        <li class="nav-item"><a class="nav-link {{if eq .Page "jobs"}}active{{end}}" href="/jobs">Jobs</a></li>
+        <li class="nav-item"><a class="nav-link {{if eq .Page "dns"}}active{{end}}" href="/dns">DNS API</a></li>
+        <li class="nav-item"><a class="nav-link {{if eq .Page "notify"}}active{{end}}" href="/notify">Notifications</a></li>
+        <li class="nav-item"><a class="nav-link {{if eq .Page "logs"}}active{{end}}" href="/logs">Logs</a></li>
+        <li class="nav-item"><a class="nav-link {{if eq .Page "settings"}}active{{end}}" href="/settings">Settings</a></li>
+      </ul>
+      <span class="navbar-text small text-body-secondary">
+        {{if .Identity}}<span class="me-2">{{.Identity}}</span>{{end}}
+        <code class="text-body-tertiary">{{.Version}}</code>
+      </span>
+    </div>
+  </div>
+</nav>
+
+<main class="container-fluid py-4 app-main" id="main" tabindex="-1">
+  {{template "flash" .}}
+  <div class="page-head d-flex flex-wrap align-items-end justify-content-between gap-2 mb-3">
+    <div>
+      <h1 class="h4 mb-0">{{.Title}}</h1>
+    </div>
+    <div class="text-body-secondary small">{{.Now.Format "2006-01-02 15:04 MST"}}</div>
+  </div>
+  {{template "content" .}}
+</main>
+
+<footer class="border-top py-3 mt-auto">
+  <div class="container-fluid d-flex flex-wrap justify-content-between small text-body-secondary gap-2">
+    <span>acme-webui {{.Version}} · acme home <code>{{.AcmeHome}}</code></span>
+    <span>listening on {{.Listen}} · authentication is enforced by the reverse proxy</span>
+  </div>
+</footer>
+
+<script src="/static/vendor/bootstrap.bundle.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
+{{end}}

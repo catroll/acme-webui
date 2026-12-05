@@ -1,0 +1,25 @@
+{{define "flash"}}{{if .FlashMsg}}
+<div class="alert alert-{{if eq .FlashKind ""}}info{{else}}{{.FlashKind}}{{end}} alert-dismissible fade show" role="alert">
+  {{.FlashMsg}}
+  <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+</div>
+{{end}}{{end}}
+
+{{define "expiryBadge"}}
+<span class="badge text-bg-{{expiryClass .NotAfter}}">{{expiryLabel .NotAfter}}</span>
+{{end}}
+
+{{define "jobStatus"}}
+<span class="badge text-bg-{{jobStatusClass .}}">{{.}}</span>
+{{end}}
+
+{{define "jobSummary"}}
+<span class="small text-body-secondary">{{truncate . 110}}</span>
+{{end}}
+
+{{define "empty"}}
+<div class="empty-state text-center py-4 text-body-secondary">
+  <div class="fs-4 mb-1">—</div>
+  <div>{{.}}</div>
+</div>
+{{end}}

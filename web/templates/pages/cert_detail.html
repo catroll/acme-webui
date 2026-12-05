@@ -1,0 +1,140 @@
+{{define "content"}}
+<div class="row g-4">
+  <div class="col-12 col-xl-8">
+    <div class="card mb-4">
+      <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+          <div>
+            <h2 class="h5 mb-1">{{.Cert.Domain}}</h2>
+            <div class="d-flex flex-wrap gap-1">
+              <span class="badge text-bg-light border">{{.Cert.KeyLength}}</span>
+              <span class="badge text-bg-light border">{{.Cert.CA}}</span>
+              {{template "expiryBadge" .Cert}}
+            </div>
+          </div>
+          <div class="d-flex gap-2">
+            <form method="post" action="/certs/{{.Cert.Domain}}/{{if .Cert.ECC}}ecc{{else}}rsa{{end}}/renew">
+              <div class="form-check form-check-inline small">
+                <input class="form-check-input" type="checkbox" name="force" id="forceRenew">
+                <label class="form-check-label" for="forceRenew">force</label>
+              </div>
+              <button class="btn btn-sm btn-primary" type="submit"
+                      data-confirm="Renew this certificate now?{{if .Cert.ECC}} Forcing re-issues even when it is not due and consumes Let's Encrypt rate limits.{{end}}">Renew now</button>
+            </form>
+            <a class="btn btn-sm btn-outline-secondary" href="/certs">Back</a>
+          </div>
+        </div>
+        {{if .ActiveJob}}
+        <div class="alert alert-info mt-3 mb-0 py-2 small">
+          Job <a href="/jobs/{{.ActiveJob.ID}}">#{{.ActiveJob.ID}}</a> is {{.ActiveJob.Status}} for this certificate.
+        </div>
+        {{end}}
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0">
+          <tbody>
+            <tr><th class="w-25">Valid from</th><td>{{at .Cert.NotBefore}}</td></tr>
+            <tr><th>Valid until</th><td>{{at .Cert.NotAfter}} <span class="text-body-secondary small">({{expiryLabel .Cert.NotAfter}})</span></td></tr>
+            <tr><th>Issuer</th><td class="small">{{.Cert.Issuer}}</td></tr>
+            <tr><th>Serial</th><td><code class="small">{{.Cert.Serial}}</code></td></tr>
+            <tr><th>Names</th><td>{{range .Cert.Names}}<span class="badge text-bg-light border me-1">{{.}}</span>{{end}}</td></tr>
+            <tr><th>acme.sh created</th><td>{{at .Cert.Created}}</td></tr>
+            <tr><th>Next renewal</th><td>{{at .Cert.RenewAt}}</td></tr>
+            <tr><th>Storage</th><td><code class="small">{{.Cert.Dir}}</code></td></tr>
+            <tr><th>Rotation push</th><td>
+              {{if .NotifyOn}}<span class="badge text-bg-success">enabled</span> <span class="small text-body-secondary">topic {{.NotifyTopic}}</span>
+              {{else}}<span class="badge text-bg-secondary">disabled</span> <a class="small" href="/notify">configure</a>{{end}}
+            </td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-4">
+      <div class="card-header">Files</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th class="text-end">Download</th></tr></thead>
+          <tbody>
+          {{range .Files}}
+            <tr>
+              <td><code>{{.Name}}</code></td>
+              <td class="small">{{humanSize .Size}}</td>
+              <td class="small">{{at .ModTime}}</td>
+              <td class="text-end">
+                <a class="small" href="/certs/{{$.Cert.Domain}}/{{if $.Cert.ECC}}ecc{{else}}rsa{{end}}/files/{{.Name}}">download</a>
+              </td>
+            </tr>
+          {{else}}
+            <tr><td colspan="4">{{template "empty" "No files in the certificate directory."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+      <div class="card-footer small text-body-secondary">
+        The private key is downloaded only over the authenticated panel; treat the file as a secret.
+      </div>
+    </div>
+
+    <div class="card mb-4">
+      <div class="card-header">Jobs for this certificate</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>#</th><th>When</th><th>Kind</th><th>Trigger</th><th>Status</th><th>Summary</th></tr></thead>
+          <tbody>
+          {{range .Jobs}}
+            <tr>
+              <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
+              <td class="small">{{at .CreatedAt}}</td>
+              <td class="small">{{jobKindLabel .Kind}}</td>
+              <td class="small">{{.Trigger}}{{if .Actor}} · {{.Actor}}{{end}}</td>
+              <td>{{template "jobStatus" .Status}}</td>
+              <td>{{template "jobSummary" .Summary}}</td>
+            </tr>
+          {{else}}
+            <tr><td colspan="6">{{template "empty" "No job recorded for this certificate yet."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-xl-4">
+    <div class="card mb-4">
+      <div class="card-header">acme.sh configuration</div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0">
+          <tbody>
+          {{range $key, $value := .Conf}}
+            {{if or (eq $key "Le_Webroot") (eq $key "Le_API") (eq $key "Le_Keylength") (eq $key "Le_Alt") (eq $key "Le_ReloadCmd") (eq $key "Le_RenewHook") (eq $key "Le_PreHook") (eq $key "Le_PostHook") (eq $key "Le_DeployHook")}}
+            <tr><th class="small">{{$key}}</th><td class="small text-break">{{if $value}}{{$value}}{{else}}<span class="text-body-tertiary">empty</span>{{end}}</td></tr>
+            {{end}}
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+      <div class="card-footer small text-body-secondary">
+        Edited by acme.sh; the panel passes <code>--home</code> and never rewrites these files.
+      </div>
+    </div>
+
+    <div class="card border-danger-subtle">
+      <div class="card-header text-danger-emphasis">Remove certificate</div>
+      <div class="card-body">
+        <p class="small text-body-secondary">
+          Runs <code>acme.sh --remove</code>: the certificate is forgotten by acme.sh so it is no longer renewed.
+          The files stay on disk. Type the domain to confirm.
+        </p>
+        <form method="post" action="/certs/{{.Cert.Domain}}/{{if .Cert.ECC}}ecc{{else}}rsa{{end}}/remove"
+              data-confirm="Remove {{.Cert.Domain}} from acme.sh?">
+          <label class="form-label small" for="confirm">Confirm domain</label>
+          <input class="form-control form-control-sm mb-2 font-monospace" id="confirm" name="confirm"
+                 placeholder="{{.Cert.Domain}}" autocomplete="off">
+          <button class="btn btn-sm btn-outline-danger" type="submit">Remove from acme.sh</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

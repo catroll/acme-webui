@@ -1,0 +1,106 @@
+{{define "content"}}
+<div class="row g-4">
+  <div class="col-12 col-xl-6">
+    <div class="card mb-4">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Renewal schedule</span>
+        {{if .ScheduleEnabled}}<span class="badge text-bg-success">in-app enabled</span>{{else}}<span class="badge text-bg-secondary">in-app disabled</span>{{end}}
+      </div>
+      <div class="card-body">
+        <p class="small text-body-secondary">
+          acme.sh renewals can run from the host crontab, from this panel, or both. Two runs are harmless for
+          acme.sh (the second one reports “not due”), but pick one owner so the history is unambiguous.
+        </p>
+        {{if .HostCron}}
+        <div class="alert alert-warning py-2 small">
+          <div class="fw-semibold mb-1">Host crontab already runs acme.sh:</div>
+          {{range .HostCron}}
+            <div><code class="d-block text-truncate">{{.Line}}</code>
+            <span class="text-body-secondary">{{if .Err}}invalid: {{.Err}}{{else}}next {{.Next}}{{end}}</span></div>
+          {{end}}
+        </div>
+        {{else}}
+        <div class="alert alert-secondary py-2 small">No acme.sh entry found in the host crontab.</div>
+        {{end}}
+        <form method="post" action="/settings" class="vstack gap-3">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" id="schedEnabled" name="enabled" {{if .ScheduleEnabled}}checked{{end}}>
+            <label class="form-check-label" for="schedEnabled">Let the panel run renewals</label>
+          </div>
+          <div>
+            <label class="form-label" for="cron">Cron expression</label>
+            <input class="form-control font-monospace" id="cron" name="cron" value="{{.Cron}}" spellcheck="false">
+            <div class="form-text">Standard five fields, e.g. <code>10 21 * * *</code>. Timezone: {{.Timezone}}.</div>
+          </div>
+          {{if .InAppError}}<div class="alert alert-danger py-2 small mb-0">{{.InAppError}}</div>{{end}}
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <button class="btn btn-primary" type="submit">Save schedule</button>
+            <form method="post" action="/settings/reset" class="d-inline"
+                  data-confirm="Remove the saved schedule and fall back to the YAML file?">
+              <button class="btn btn-sm btn-outline-secondary" type="submit">Reset to YAML</button>
+            </form>
+          </div>
+        </form>
+        <hr>
+        <div class="small text-body-secondary">
+          <div>next in-app run: {{if .Next.IsZero}}— (disabled){{else}}{{at .Next}}{{end}}</div>
+          <div>last in-app run: {{if .Last}}{{.Last}}{{else}}never{{end}}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">Access</div>
+      <div class="card-body small">
+        <p class="mb-2">
+          This panel has no login of its own: it listens on <code>{{.Listen}}</code> and trusts the reverse proxy
+          to authenticate. Keep it that way — never expose the port directly.
+        </p>
+        <table class="table table-sm mb-0">
+          <tbody>
+            <tr><th>listen</th><td><code>{{.Listen}}</code></td></tr>
+            <tr><th>identity header</th><td><code>{{if .IdentityHeader}}{{.IdentityHeader}}{{else}}(none){{end}}</code></td></tr>
+            <tr><th>require identity</th><td>
+              {{if .RequireIdentity}}<span class="badge text-bg-success">yes — fails closed</span>
+              {{else}}<span class="badge text-bg-warning">no — enable it in production</span>{{end}}
+            </td></tr>
+            <tr><th>allowed origins</th><td>
+              {{range .AllowedOrigins}}<span class="badge text-bg-light border font-monospace">{{.}}</span> {{else}}<span class="text-body-secondary">same-host only</span>{{end}}
+            </td></tr>
+          </tbody>
+        </table>
+        <p class="text-body-secondary mt-2 mb-0">
+          Mutating requests need a matching <code>Origin</code> (CSRF defence) and the identity header when it is
+          required. Health: <a href="/healthz">/healthz</a>.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-xl-6">
+    <div class="card mb-4">
+      <div class="card-header">Runtime</div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0">
+          <tbody>
+          {{range .Runtime}}
+            <tr><th class="w-25 small">{{.Key}}</th><td class="small"><code class="text-break">{{.Value}}</code></td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">Data</div>
+      <div class="card-body small text-body-secondary">
+        <p>Job history, DNS provider descriptors and the settings edited here live in SQLite under
+        <code>{{.DataDir}}/acme-webui.db</code>. Credentials live in <code>{{.DataDir}}/secrets/</code> (0600).
+        Certificates and their configuration are never copied: acme.sh owns <code>{{.AcmeHome}}</code>.</p>
+        <p class="mb-0">The acme.sh log is <code>{{.LogPath}}</code>; rotation keeps three copies and can also be
+        run from the <a href="/logs">Logs</a> page.</p>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

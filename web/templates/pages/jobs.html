@@ -1,0 +1,126 @@
+{{define "content"}}
+<div class="row g-4">
+  <div class="col-12 col-xl-8">
+    <div class="card">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span>{{.Total}} job{{if ne .Total 1}}s{{end}}</span>
+        <div class="d-flex gap-2">
+          <a class="btn btn-sm btn-outline-secondary" href="/jobs">Reset filters</a>
+        </div>
+      </div>
+      <div class="card-body border-bottom py-2">
+        <form class="row g-2 align-items-end" method="get" action="/jobs">
+          <div class="col-6 col-md-3">
+            <label class="form-label small mb-1" for="f-kind">Kind</label>
+            <select class="form-select form-select-sm" id="f-kind" name="kind">
+              <option value="">all</option>
+              <option value="renew-cert" {{if eq .Kind "renew-cert"}}selected{{end}}>renew</option>
+              <option value="issue" {{if eq .Kind "issue"}}selected{{end}}>issue</option>
+              <option value="remove" {{if eq .Kind "remove"}}selected{{end}}>remove</option>
+            </select>
+          </div>
+          <div class="col-6 col-md-3">
+            <label class="form-label small mb-1" for="f-status">Status</label>
+            <select class="form-select form-select-sm" id="f-status" name="status">
+              <option value="">all</option>
+              <option value="success" {{if eq .Status "success"}}selected{{end}}>success</option>
+              <option value="skipped" {{if eq .Status "skipped"}}selected{{end}}>skipped</option>
+              <option value="failed" {{if eq .Status "failed"}}selected{{end}}>failed</option>
+              <option value="running" {{if eq .Status "running"}}selected{{end}}>running</option>
+              <option value="queued" {{if eq .Status "queued"}}selected{{end}}>queued</option>
+            </select>
+          </div>
+          <div class="col-8 col-md-4">
+            <label class="form-label small mb-1" for="f-domain">Domain</label>
+            <input class="form-control form-control-sm" id="f-domain" name="domain" value="{{.Domain}}" placeholder="contains…">
+          </div>
+          <div class="col-4 col-md-2 d-grid">
+            <button class="btn btn-sm btn-outline-primary" type="submit">Filter</button>
+          </div>
+        </form>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr><th>#</th><th>Started</th><th>Certificate</th><th>Kind</th><th>Trigger</th><th>Status</th><th>Summary</th></tr>
+          </thead>
+          <tbody>
+          {{range .Jobs}}
+            <tr>
+              <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
+              <td class="small text-nowrap">{{at .CreatedAt}}<div class="text-body-tertiary">{{ago .CreatedAt}}</div></td>
+              <td class="small">{{if .Domain}}<a href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">{{.Domain}}</a>{{else}}—{{end}}</td>
+              <td class="small">{{jobKindLabel .Kind}}{{if .Force}} <span class="badge text-bg-warning">force</span>{{end}}</td>
+              <td class="small">{{.Trigger}}{{if .Actor}}<div class="text-body-tertiary">{{.Actor}}</div>{{end}}</td>
+              <td>{{template "jobStatus" .Status}}</td>
+              <td>{{template "jobSummary" .Summary}}</td>
+            </tr>
+          {{else}}
+            <tr><td colspan="7">{{template "empty" "No job matches these filters."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{if gt .Pages 1}}
+      <div class="card-footer d-flex justify-content-between align-items-center small">
+        <span>page {{.PageNo}} of {{.Pages}}</span>
+        <div class="btn-group">
+          <a class="btn btn-sm btn-outline-secondary {{if not .Prev}}disabled{{end}}"
+             href="/jobs?kind={{.Kind}}&status={{.Status}}&domain={{.Domain}}&page={{.Prev}}">Previous</a>
+          <a class="btn btn-sm btn-outline-secondary {{if not .Next}}disabled{{end}}"
+             href="/jobs?kind={{.Kind}}&status={{.Status}}&domain={{.Domain}}&page={{.Next}}">Next</a>
+        </div>
+      </div>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="col-12 col-xl-4">
+    <div class="card mb-4">
+      <div class="card-header">Run renewal now</div>
+      <div class="card-body">
+        <p class="small text-body-secondary">
+          Runs <code>acme.sh --renew</code> for every certificate. Certificates that are not due report
+          <span class="badge text-bg-secondary">skipped</span>; nothing is re-issued unless due (or forced).
+        </p>
+        <form method="post" action="/jobs" class="vstack gap-2"
+              data-confirm="Start a renewal check for every certificate now?">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="forceAll" name="force">
+            <label class="form-check-label small" for="forceAll">force re-issue even when not due</label>
+          </div>
+          <button class="btn btn-primary" type="submit">Start renewal check</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">Schedule</div>
+      <div class="card-body small">
+        {{if .Schedule.Enabled}}
+          <p class="mb-1">In-app scheduler <span class="badge text-bg-success">enabled</span> · <code>{{.Schedule.Spec}}</code></p>
+          <p class="mb-0">next run {{at .Schedule.Next}} · <a href="/settings">change</a></p>
+        {{else}}
+          <p class="mb-1">In-app scheduler <span class="badge text-bg-secondary">disabled</span></p>
+          <p class="mb-0">Renewals are owned by the host crontab: <a href="/settings">details</a></p>
+        {{end}}
+        {{if .HostCron}}
+        <hr>
+        <p class="mb-1 text-body-secondary">Host crontab entries:</p>
+        {{range .HostCron}}
+          <div class="mb-1">
+            <code class="d-block text-truncate">{{.Line}}</code>
+            <span class="text-body-secondary">{{if .Err}}invalid: {{.Err}}{{else}}next {{.Next}}{{end}}</span>
+          </div>
+        {{end}}
+        {{end}}
+        <hr>
+        <p class="mb-0 text-body-secondary">
+          Cron-driven renewals appear here only when they run through the panel's in-app scheduler; the acme.sh
+          log page always shows what the host cron did.
+        </p>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

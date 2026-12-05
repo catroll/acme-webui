@@ -1,0 +1,83 @@
+/* acme-webui — a thin layer on top of Bootstrap 5.3.9.
+   Bootstrap owns layout, components and colour; this file only adds the
+   handful of patterns the panel repeats (log blocks, stat cards, small
+   monospace details). Nothing here overrides a Bootstrap component. */
+
+body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-main {
+  flex: 1 0 auto;
+  max-width: 1500px;
+}
+
+.brand-mark {
+  letter-spacing: -0.02em;
+}
+
+.stat-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--bs-secondary-color);
+}
+
+.stat-value {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  margin: 0.15rem 0 0.35rem;
+}
+
+.job-log {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  max-height: 65vh;
+  overflow: auto;
+  padding: 0.9rem 1rem;
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-body-color);
+  border-radius: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.example-message {
+  font-size: 0.75rem;
+  background: var(--bs-tertiary-bg);
+  border: var(--bs-border-width) solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+  padding: 0.75rem;
+  margin-bottom: 0;
+}
+
+.page-head h1 {
+  letter-spacing: -0.01em;
+}
+
+.empty-state {
+  font-size: 0.9rem;
+}
+
+table.table > :not(caption) > * > * {
+  vertical-align: middle;
+}
+
+/* The nav keeps all seven entries visible on a laptop. */
+.navbar .nav-link {
+  padding-inline: 0.6rem;
+}
+
+@media (max-width: 1200px) {
+  .navbar .nav-link {
+    padding-inline: 0.5rem;
+  }
+}
+
+pre.job-log:empty::after {
+  content: "(no output)";
+  color: var(--bs-secondary-color);
+}

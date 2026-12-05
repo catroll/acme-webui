@@ -1,0 +1,174 @@
+{{define "content"}}
+<div class="row g-3 mb-4">
+  <div class="col-12 col-md-6 col-xl-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="stat-label">Certificates</div>
+        <div class="stat-value">{{len .Certs}}</div>
+        <div class="small text-body-secondary">
+          {{if .Expired}}<span class="text-danger">{{.Expired}} expired</span>{{end}}
+          {{if .DueSoon}}<span class="text-warning-emphasis">{{.DueSoon}} expiring within 21 days</span>{{end}}
+          {{if and (not .Expired) (not .DueSoon)}}<span class="text-success">all current</span>{{end}}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-12 col-md-6 col-xl-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="stat-label">Next renewal</div>
+        <div class="stat-value fs-5">{{if .NextRun.IsZero}}not scheduled{{else}}{{at .NextRun}}{{end}}</div>
+        <div class="small text-body-secondary">
+          {{if .NextRun.IsZero}}
+            no in-app schedule and no acme.sh entry found in the host crontab
+          {{else}}
+            {{.NextRunSource}}
+          {{end}}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-12 col-md-6 col-xl-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="stat-label">Rotation push</div>
+        <div class="stat-value fs-5">
+          {{if .NotifyEnabled}}<span class="text-success">ntfy</span>{{else}}<span class="text-body-secondary">disabled</span>{{end}}
+        </div>
+        <div class="small text-body-secondary">
+          {{if .NotifyEnabled}}topic <code>{{.NtfyTopic}}</code>{{else}}<a href="/notify">configure</a> a topic to be told when a certificate rotates{{end}}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-12 col-md-6 col-xl-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="stat-label">acme.sh</div>
+        <div class="stat-value fs-5">{{.AcmeVersion}}</div>
+        <div class="small text-body-secondary">
+          log {{humanSize .LogSize}}{{if not .LogMod.IsZero}} · written {{ago .LogMod}}{{end}}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row g-4">
+  <div class="col-12 col-xl-7">
+    <div class="card mb-4">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Certificates expiring soon</span>
+        <a class="btn btn-sm btn-outline-primary" href="/certs">Manage</a>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr><th>Domain</th><th>Key</th><th>Expires</th><th>Next renewal</th><th></th></tr>
+          </thead>
+          <tbody>
+          {{range .Expiring}}
+            <tr>
+              <td><a href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">{{.Domain}}</a></td>
+              <td><span class="badge text-bg-light border">{{.KeyLength}}</span></td>
+              <td>{{template "expiryBadge" .}}</td>
+              <td class="small">{{at .RenewAt}}</td>
+              <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">open</a></td>
+            </tr>
+          {{else}}
+            <tr><td colspan="5">{{template "empty" "Nothing expires in the next three weeks."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Recent jobs</span>
+        <a class="btn btn-sm btn-outline-primary" href="/jobs">History</a>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>#</th><th>When</th><th>Certificate</th><th>Kind</th><th>Status</th><th>Summary</th></tr></thead>
+          <tbody>
+          {{range .RecentJobs}}
+            <tr>
+              <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
+              <td class="small">{{at .CreatedAt}}</td>
+              <td class="small">{{if .Domain}}{{.Domain}}{{else}}—{{end}}</td>
+              <td class="small">{{jobKindLabel .Kind}}</td>
+              <td>{{template "jobStatus" .Status}}</td>
+              <td>{{template "jobSummary" .Summary}}</td>
+            </tr>
+          {{else}}
+            <tr><td colspan="6">{{template "empty" "No renewal or issue job has run yet."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-xl-5">
+    <div class="card mb-4">
+      <div class="card-header">Health</div>
+      <ul class="list-group list-group-flush">
+        {{range .Health}}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2">
+          <span>
+            <span class="me-2 {{if .OK}}text-success{{else}}text-danger{{end}}">{{if .OK}}●{{else}}○{{end}}</span>
+            {{.Name}}
+          </span>
+          <code class="small text-body-secondary text-truncate">{{.Value}}</code>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+
+    <div class="card mb-4">
+      <div class="card-header">Renewal schedule</div>
+      <div class="card-body small">
+        {{if .Schedule.Enabled}}
+          <p class="mb-1">In-app scheduler <span class="badge text-bg-success">enabled</span></p>
+          <p class="mb-1"><code>{{.Schedule.Spec}}</code> {{.Schedule.Timezone}}</p>
+          <p class="mb-0 text-body-secondary">next run {{at .Schedule.Next}}</p>
+        {{else}}
+          <p class="mb-1">In-app scheduler <span class="badge text-bg-secondary">disabled</span></p>
+          <p class="mb-0 text-body-secondary">acme.sh renewals are owned by the host crontab.</p>
+        {{end}}
+        {{if .HostCron}}
+          <hr>
+          <p class="mb-1 text-body-secondary">Host crontab:</p>
+          {{range .HostCron}}
+          <div class="d-flex justify-content-between gap-2">
+            <code class="text-truncate">{{.Spec}}</code>
+            <span class="text-body-secondary">{{if .Err}}{{.Err}}{{else}}next {{at .Next}}{{end}}</span>
+          </div>
+          {{end}}
+        {{end}}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Notifications</span>
+        <a class="btn btn-sm btn-outline-primary" href="/notify">Settings</a>
+      </div>
+      <ul class="list-group list-group-flush">
+        {{range .Notifications}}
+        <li class="list-group-item small">
+          <div class="d-flex justify-content-between gap-2">
+            <span><span class="badge text-bg-{{notifyClass .Status}}">{{.Status}}</span> {{.Event}} · {{.Domain}}</span>
+            <span class="text-body-secondary">{{ago .CreatedAt}}</span>
+          </div>
+          {{if .Detail}}<div class="text-danger-emphasis text-truncate">{{truncate .Detail 120}}</div>{{end}}
+        </li>
+        {{else}}
+        <li class="list-group-item">{{template "empty" "No push has been attempted yet."}}</li>
+        {{end}}
+      </ul>
+    </div>
+  </div>
+</div>
+{{end}}

@@ -1,0 +1,141 @@
+{{define "content"}}
+<div class="row g-4">
+  <div class="col-12 col-xxl-7">
+    <div class="card mb-4">
+      <div class="card-header">Configured providers</div>
+      <div class="table-responsive">
+        <table class="table align-middle mb-0">
+          <thead><tr><th>Provider</th><th>Credentials</th><th>acme.sh account.conf</th><th>Updated</th><th class="text-end">Actions</th></tr></thead>
+          <tbody>
+          {{range .Providers}}
+            <tr>
+              <td>
+                <a class="fw-semibold font-monospace" href="/dns?hook={{.Hook}}">{{.Hook}}</a>
+                <div class="small text-body-secondary">{{if .HookFound}}{{.Hook.Title}}{{else}}hook script missing{{end}}</div>
+                {{if .Note}}<div class="small text-body-secondary">{{.Note}}</div>{{end}}
+              </td>
+              <td>
+                {{$p := .}}
+                {{range .Keys}}<span class="badge text-bg-light border font-monospace">{{.}} <span class="text-body-secondary">{{index $p.Masked .}}</span></span> {{else}}<span class="badge text-bg-warning">none</span>{{end}}
+              </td>
+              <td>
+                {{if .InAccount}}<span class="badge text-bg-success">present</span>{{else}}<span class="badge text-bg-secondary">absent</span>{{end}}
+              </td>
+              <td class="small">{{ago .UpdatedAt}}</td>
+              <td class="text-end text-nowrap">
+                <a class="btn btn-sm btn-outline-secondary" href="/dns?hook={{.Hook}}">Edit</a>
+                <form method="post" action="/dns/{{.Hook}}/import" class="d-inline">
+                  <button class="btn btn-sm btn-outline-primary" type="submit"
+                          data-confirm="Copy the {{.Hook}} credentials found in acme.sh account.conf into the panel store?">Import</button>
+                </form>
+                <form method="post" action="/dns/{{.Hook}}/delete" class="d-inline"
+                      data-confirm="Delete the stored credentials for {{.Hook}}?">
+                  <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
+          {{else}}
+            <tr><td colspan="5">{{template "empty" "No DNS provider is managed here yet. Providers already configured in acme.sh account.conf still work."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">{{if .Selected}}Edit {{.Selected.Name}}{{else}}Add a provider{{end}}</div>
+      <div class="card-body">
+        {{if not .Selected}}
+        <form method="get" action="/dns" class="row g-2 align-items-end">
+          <div class="col-12 col-md-9">
+            <label class="form-label" for="providerPick">Provider</label>
+            <input class="form-control form-control-sm mb-2" id="hookFilter" type="search" placeholder="Filter providers…" autocomplete="off">
+            <select class="form-select font-monospace" id="providerPick" name="hook" required>
+              <option value="">choose…</option>
+              {{range .Hooks}}<option value="{{.Name}}">{{.Name}} — {{.Title}}{{if .Site}} ({{.Site}}){{end}}</option>{{end}}
+            </select>
+          </div>
+          <div class="col-12 col-md-3 d-grid">
+            <button class="btn btn-primary" type="submit">Configure</button>
+          </div>
+        </form>
+        <p class="small text-body-secondary mt-3 mb-0">
+          The list is read from <code>{{.AcmeHome}}/dnsapi</code>; it changes only when acme.sh is upgraded.
+        </p>
+        {{else}}
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+          <div>
+            <div class="fw-semibold">{{.Selected.Title}}</div>
+            <div class="small text-body-secondary">
+              <code>{{.Selected.Name}}</code>
+              {{if .Selected.Site}} · {{.Selected.Site}}{{end}}
+              {{if .Selected.Docs}} · <a href="https://{{.Selected.Docs}}" rel="noopener noreferrer" target="_blank">{{.Selected.Docs}}</a>{{end}}
+            </div>
+          </div>
+          <a class="btn btn-sm btn-outline-secondary" href="/dns">Close</a>
+        </div>
+        <form method="post" action="/dns" class="vstack gap-3">
+          <input type="hidden" name="hook" value="{{.Selected.Name}}">
+          {{if .Selected.Options}}
+          <div class="row g-2">
+            {{range .Selected.Options}}
+            <div class="col-12 col-md-6">
+              <label class="form-label small" for="cred_{{.Name}}">{{.Name}}</label>
+              <input class="form-control font-monospace" id="cred_{{.Name}}" name="cred_{{.Name}}"
+                     type="password" autocomplete="new-password"
+                     placeholder="{{with index $.SelectedSet .Name}}{{.}} — leave blank to keep{{else}}not set{{end}}">
+              <div class="form-text">{{.Description}}</div>
+            </div>
+            {{end}}
+          </div>
+          {{else}}
+          <div class="alert alert-warning py-2 small mb-0">
+            This hook documents no credentials. Add the variable names the script reads with the
+            <code>cred_&lt;NAME&gt;</code> convention: use the field below, one per line, <code>NAME=value</code>.
+            <textarea class="form-control font-monospace mt-2" name="cred_extra" rows="3" placeholder="Ali_Key=…"></textarea>
+          </div>
+          {{end}}
+          <div>
+            <label class="form-label small" for="note">Note</label>
+            <input class="form-control" id="note" name="note" placeholder="optional, shown in the provider list">
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="clearCreds" name="clear">
+            <label class="form-check-label small" for="clearCreds">Delete the stored credentials on save</label>
+          </div>
+          <div class="d-flex gap-2">
+            <button class="btn btn-primary" type="submit">Save credentials</button>
+            {{if and .Selected.Options (index $.Account (index .Selected.Options 0).Name)}}<span class="align-self-center small text-body-secondary">acme.sh account.conf has matching keys</span>{{end}}
+          </div>
+        </form>
+        {{end}}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-xxl-5">
+    <div class="card mb-4">
+      <div class="card-header">How credentials are used</div>
+      <div class="card-body small text-body-secondary">
+        <p>Credentials are written to <code>{{.DataDir}}/secrets/&lt;hook&gt;.env</code> with mode 0600 and passed to
+        acme.sh as environment variables on issue and renewal. The panel never prints a value back: the form shows a
+        masked tail and an empty field keeps the current value.</p>
+        <p class="mb-0">acme.sh also keeps its own copy in <code>account.conf</code> after a successful run. Both are
+        fine; the panel's copy wins for jobs started from here, and <em>Import</em> copies the acme.sh values into the
+        panel so one place can be rotated.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">Hooks visible to acme.sh ({{len .Hooks}})</div>
+      <div class="card-body">
+        <p class="small text-body-secondary mb-2">Any script in <code>dnsapi/</code> can be selected when issuing a
+        certificate; only the ones you save here get stored credentials.</p>
+        <div class="d-flex flex-wrap gap-1">
+          {{range .Hooks}}<a class="badge text-bg-light border font-monospace text-decoration-none" href="/dns?hook={{.Name}}">{{.Name}}</a>{{end}}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

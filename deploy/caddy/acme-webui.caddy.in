@@ -1,0 +1,24 @@
+# Authentication is the tinyauth forward_auth endpoint this machine uses for
+# every panel on *.eqr.hosts.d3v.cn; the upstream app has no login of its own.
+# Client-supplied Remote-* headers are stripped before forward_auth writes the
+# real identity, which the app uses only for display and the job actor.
+acme.eqr.hosts.d3v.cn {
+	tls /etc/caddy/certs/eqr.hosts.d3v.cn/fullchain.pem /etc/caddy/certs/eqr.hosts.d3v.cn/private.key
+
+	route {
+		request_header -Remote-User
+		request_header -Remote-Name
+		request_header -Remote-Email
+		request_header -Remote-Groups
+		forward_auth 127.0.0.1:3000 {
+			uri /api/auth/caddy
+			copy_headers Remote-User Remote-Name Remote-Email Remote-Groups
+			# A browser should land on the login form, not on a bare 401.
+			@unauthenticated status 401
+			handle_response @unauthenticated {
+				redir * {http.reverse_proxy.header.X-Tinyauth-Location} 302
+			}
+		}
+		reverse_proxy 127.0.0.1:8796
+	}
+}

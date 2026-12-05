@@ -1,0 +1,94 @@
+{{define "content"}}
+<div class="card mb-4">
+  <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <span>acme.sh log</span>
+    <div class="d-flex gap-2">
+      {{if .Exists}}
+      <a class="btn btn-sm btn-outline-secondary" href="/logs/download">Download</a>
+      <form method="post" action="/logs/rotate" class="d-inline"
+            data-confirm="Rotate the log now? The current file becomes acme.sh.log.1 and .3 is dropped.">
+        <button class="btn btn-sm btn-outline-secondary" type="submit">Rotate</button>
+      </form>
+      {{end}}
+    </div>
+  </div>
+  <div class="card-body border-bottom py-2">
+    <div class="d-flex flex-wrap gap-3 small text-body-secondary mb-2">
+      <span><code>{{.Path}}</code></span>
+      {{if .Exists}}<span>{{humanSize .Size}} · last written {{.Mod}}</span>{{else}}<span class="text-danger">file not found</span>{{end}}
+    </div>
+    <form method="get" action="/logs" class="row g-2 align-items-end">
+      <div class="col-6 col-md-2">
+        <label class="form-label small mb-1" for="lines">Lines</label>
+        <select class="form-select form-select-sm" id="lines" name="lines">
+          {{$l := .Lines}}
+          <option value="100" {{if eq 100 $l}}selected{{end}}>100</option>
+          <option value="300" {{if eq 300 $l}}selected{{end}}>300</option>
+          <option value="1000" {{if eq 1000 $l}}selected{{end}}>1000</option>
+          <option value="5000" {{if eq 5000 $l}}selected{{end}}>5000</option>
+        </select>
+      </div>
+      <div class="col-12 col-md-4">
+        <label class="form-label small mb-1" for="filter">Filter</label>
+        <input class="form-control form-control-sm font-monospace" id="filter" name="filter" value="{{.Filter}}" placeholder="domain, error, cron…">
+      </div>
+      <div class="col-6 col-md-2 d-grid">
+        <button class="btn btn-sm btn-outline-primary" type="submit">Load</button>
+      </div>
+    </form>
+  </div>
+  <div class="card-body p-0">
+    {{if .Error}}
+      <div class="p-3">
+        <div class="alert alert-warning mb-0">
+          <p class="mb-1">The acme.sh log is not available: {{.Error}}</p>
+          <p class="small mb-0">acme.sh only writes the log when <code>LOG_FILE</code> is set in
+          <code>account.conf</code>. The install script in this repository enables it:
+          <code>scripts/enable-acme-log.sh</code>.</p>
+        </div>
+      </div>
+    {{else}}
+      <pre class="job-log mb-0">{{range .Content}}{{.}}
+{{end}}</pre>
+    {{end}}
+  </div>
+</div>
+
+<div class="row g-4">
+  <div class="col-12 col-xl-6">
+    <div class="card">
+      <div class="card-header">Rotated files</div>
+      <ul class="list-group list-group-flush">
+        {{range .Rotated}}
+        <li class="list-group-item d-flex justify-content-between align-items-center small">
+          <a href="/logs/download?file={{.Name}}" class="font-monospace">{{.Name}}</a>
+          <span class="text-body-secondary">{{humanSize .Size}} · {{.ModTime}}</span>
+        </li>
+        {{else}}
+        <li class="list-group-item">{{template "empty" "No rotated copies next to the live log."}}</li>
+        {{end}}
+      </ul>
+    </div>
+  </div>
+  <div class="col-12 col-xl-6">
+    <div class="card">
+      <div class="card-header">Recent job logs</div>
+      <ul class="list-group list-group-flush">
+        {{range .Jobs}}
+        <li class="list-group-item d-flex justify-content-between align-items-center small gap-2">
+          <a href="/jobs/{{.ID}}" class="text-nowrap">#{{.ID}} · {{jobKindLabel .Kind}}</a>
+          <span class="text-truncate">{{if .Domain}}{{.Domain}}{{else}}—{{end}}</span>
+          <span>{{template "jobStatus" .Status}}</span>
+          <a href="/jobs/{{.ID}}/log" class="ms-auto text-nowrap">log</a>
+        </li>
+        {{else}}
+        <li class="list-group-item">{{template "empty" "No job has produced a log yet."}}</li>
+        {{end}}
+      </ul>
+      <div class="card-footer small text-body-secondary">
+        Job logs record the acme.sh invocation, its output and exit code; credentials are redacted.
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}
