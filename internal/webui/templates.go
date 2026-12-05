@@ -13,7 +13,7 @@ import (
 
 var pageNames = []string{
 	"dashboard", "certs", "cert_detail", "jobs", "job_detail",
-	"dns", "dns_test", "notify", "logs", "settings", "error",
+	"dns", "notify", "logs", "settings", "error",
 }
 
 func (s *Server) parseTemplates(root fs.FS) error {

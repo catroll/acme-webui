@@ -101,7 +101,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /dns", s.dnsSave)
 	mux.HandleFunc("POST /dns/{hook}/delete", s.dnsDelete)
 	mux.HandleFunc("POST /dns/{hook}/import", s.dnsImport)
-	mux.HandleFunc("GET /dns/{hook}/test", s.dnsTestPage)
 	mux.HandleFunc("POST /dns/{hook}/test", s.dnsTestStart)
 
 	mux.HandleFunc("GET /notify", s.notifyPage)

@@ -35,6 +35,9 @@ type Client struct {
 	Command string
 	LogFile string
 	Timeout time.Duration
+	// AliDNSBase and CloudflareBase are overridable for tests.
+	AliDNSBase     string
+	CloudflareBase string
 	// Env is appended to the process environment for every invocation, e.g.
 	// DNS provider credentials.
 	Env []string
@@ -135,7 +138,11 @@ func NewClient(home, command, logFile string, timeout time.Duration) *Client {
 	if command == "" {
 		command = filepath.Join(home, "acme.sh")
 	}
-	return &Client{Home: home, Command: command, LogFile: logFile, Timeout: timeout}
+	return &Client{
+		Home: home, Command: command, LogFile: logFile, Timeout: timeout,
+		AliDNSBase:     "https://alidns.aliyuncs.com/",
+		CloudflareBase: "https://api.cloudflare.com/client/v4",
+	}
 }
 
 // baseArgs are the read-only invocation arguments. No --log here on purpose:
@@ -626,8 +633,7 @@ func (c *Client) AccountConfValues(names []string) map[string]string {
 // visible through DNS-over-HTTPS (the same check acme.sh uses before issuing),
 // and removes it again. It sources acme.sh for its helper functions; the
 // credentials arrive in the environment from the caller.
-const dnsTestScript = `home=$1; hook=$2; domain=$3; token=$4; wait_seconds=${5:-120}
-record="_acme-challenge.$domain"
+const dnsTestScript = `home=$1; hook=$2; record=$3; token=$4; wait_seconds=${5:-120}
 export _SCRIPT_HOME="$home"
 export LE_WORKING_DIR="$home"
 saved=("$@")
@@ -693,7 +699,7 @@ exit 4
 // TestDNSHook checks one provider's credentials by creating a TXT record,
 // waiting until it resolves publicly, and deleting it. It never talks to the
 // ACME server.
-func (c *Client) TestDNSHook(ctx context.Context, hook, domain, token string, extraEnv []string, wait time.Duration) Result {
+func (c *Client) TestDNSRecord(ctx context.Context, hook, record, token string, extraEnv []string, wait time.Duration) Result {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -704,7 +710,7 @@ func (c *Client) TestDNSHook(ctx context.Context, hook, domain, token string, ex
 	runCtx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 
-	args := []string{"-c", dnsTestScript, "dns-test", c.Home, hook, domain, token, strconv.Itoa(int(wait.Seconds()))}
+	args := []string{"-c", dnsTestScript, "dns-test", c.Home, hook, record, token, strconv.Itoa(int(wait.Seconds()))}
 	cmd := exec.CommandContext(runCtx, "bash", args...)
 	cmd.Env = append(os.Environ(), c.Env...)
 	cmd.Env = append(cmd.Env, extraEnv...)
@@ -714,7 +720,7 @@ func (c *Client) TestDNSHook(ctx context.Context, hook, domain, token string, ex
 	cmd.Stderr = &out
 	cmd.WaitDelay = 5 * time.Second
 
-	r.Args = []string{"dns-test", c.Home, hook, domain}
+	r.Args = []string{"dns-test", c.Home, hook, record}
 	err := cmd.Run()
 	r.Output = out.String()
 	if err != nil {

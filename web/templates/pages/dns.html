@@ -61,7 +61,11 @@
               </td>
               <td class="text-end text-nowrap">
                 <a class="btn btn-sm btn-outline-secondary" href="/dns?hook={{.Hook}}">Edit</a>
-                <a class="btn btn-sm btn-outline-secondary" href="/dns/{{.Hook}}/test">Test</a>
+                <form method="post" action="/dns/{{.Hook}}/test" class="d-inline">
+                  {{template "csrf" $}}
+                  <button class="btn btn-sm btn-outline-secondary" type="submit"
+                          title="List zones with these credentials, then write and remove a temporary TXT record">Test</button>
+                </form>
                 <form method="post" action="/dns/{{.Hook}}/import" class="d-inline">
           {{template "csrf" $}}
                   <button class="btn btn-sm btn-outline-primary" type="submit"

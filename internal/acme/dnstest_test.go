@@ -30,14 +30,14 @@ func dnsTestHome(t *testing.T, checkResult string, hookScript string) string {
 	return home
 }
 
-func TestTestDNSHookSuccess(t *testing.T) {
+func TestTestDNSRecordSuccess(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "marker")
 	home := dnsTestHome(t, "0", `#!/usr/bin/env bash
 dns_test_add() { echo "add $1 $2"; touch "$MARKER.add"; return 0; }
 dns_test_rm() { echo "remove $1"; touch "$MARKER.rm"; return 0; }
 `)
 	c := NewClient(home, filepath.Join(home, "acme.sh"), "", 10*time.Second)
-	res := c.TestDNSHook(context.Background(), "dns_test", "example.com", "token-123", []string{"MARKER=" + marker}, 2*time.Second)
+	res := c.TestDNSRecord(context.Background(), "dns_test", "_acme-challenge.example.com", "token-123", []string{"MARKER=" + marker}, 2*time.Second)
 	if res.ExitCode != 0 || res.Err != nil {
 		t.Fatalf("exit=%d err=%v output=%s", res.ExitCode, res.Err, res.Output)
 	}
@@ -52,7 +52,7 @@ dns_test_rm() { echo "remove $1"; touch "$MARKER.rm"; return 0; }
 	}
 }
 
-func TestTestDNSHookAddFails(t *testing.T) {
+func TestTestDNSRecordAddFails(t *testing.T) {
 	home := dnsTestHome(t, "0", `#!/usr/bin/env bash
 dns_test_add() {
   echo "dns_test: InvalidAccessKeyId.NotFound"
@@ -62,7 +62,7 @@ dns_test_add() {
 dns_test_rm() { echo "remove should not run"; return 0; }
 `)
 	c := NewClient(home, filepath.Join(home, "acme.sh"), "", 10*time.Second)
-	res := c.TestDNSHook(context.Background(), "dns_test", "example.com", "token", nil, time.Second)
+	res := c.TestDNSRecord(context.Background(), "dns_test", "_acme-challenge.example.com", "token", nil, time.Second)
 	if res.ExitCode != 3 {
 		t.Fatalf("exit=%d output=%s", res.ExitCode, res.Output)
 	}
@@ -75,14 +75,14 @@ dns_test_rm() { echo "remove should not run"; return 0; }
 	}
 }
 
-func TestTestDNSHookNeverVisible(t *testing.T) {
+func TestTestDNSRecordNeverVisible(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "marker")
 	home := dnsTestHome(t, "1", `#!/usr/bin/env bash
 dns_test_add() { touch "$MARKER.add"; return 0; }
 dns_test_rm() { touch "$MARKER.rm"; return 0; }
 `)
 	c := NewClient(home, filepath.Join(home, "acme.sh"), "", 30*time.Second)
-	res := c.TestDNSHook(context.Background(), "dns_test", "example.com", "token", []string{"MARKER=" + marker}, time.Second)
+	res := c.TestDNSRecord(context.Background(), "dns_test", "_acme-challenge.example.com", "token", []string{"MARKER=" + marker}, time.Second)
 	if res.ExitCode != 4 {
 		t.Fatalf("exit=%d output=%s", res.ExitCode, res.Output)
 	}
@@ -94,10 +94,10 @@ dns_test_rm() { touch "$MARKER.rm"; return 0; }
 	}
 }
 
-func TestTestDNSHookMissingHook(t *testing.T) {
+func TestTestDNSRecordMissingHook(t *testing.T) {
 	home := dnsTestHome(t, "0", "")
 	c := NewClient(home, filepath.Join(home, "acme.sh"), "", 10*time.Second)
-	res := c.TestDNSHook(context.Background(), "dns_missing", "example.com", "token", nil, time.Second)
+	res := c.TestDNSRecord(context.Background(), "dns_missing", "_acme-challenge.example.com", "token", nil, time.Second)
 	if res.ExitCode != 2 || !strings.Contains(res.Output, "hook script not found") {
 		t.Errorf("exit=%d output=%s", res.ExitCode, res.Output)
 	}

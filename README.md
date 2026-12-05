@@ -19,7 +19,8 @@ there and keeps its own configuration in a single YAML file - no database.
   fails, optional "skipped" messages, and a history of every push.
 - **DNS API** - credentials for the acme.sh DNS providers, kept in the 0600
   configuration file, masked in the UI, importable from `account.conf`, and
-  testable: write a temporary TXT record, wait until it resolves, remove it.
+  testable in one click: list the zones the key can see, write a random TXT
+  record, wait until it resolves, remove it.
 - **Logs** - the acme.sh log with tail, filter, download and rotation, plus one
   redacted log per job.
 

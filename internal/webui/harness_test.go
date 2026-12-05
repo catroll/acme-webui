@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -74,6 +75,12 @@ printf '%s\n' "unexpected invocation" >&2
 exit 1
 `
 
+type cfZoneStub struct {
+	mu    sync.Mutex
+	zones []string
+	fail  bool
+}
+
 type notifyHit struct {
 	Path     string
 	Title    string
@@ -111,6 +118,7 @@ type harness struct {
 	state  string
 	config string
 	notify *notifyRecorder
+	cf     *cfZoneStub
 	csrfMu sync.Mutex
 	csrf   string
 }
@@ -155,8 +163,14 @@ Options:
 dns_cf_info='Cloudflare
 Site: cloudflare.com
 Options:
- CF_Token API token
+ CF_Key API Key
+ CF_Email Your account email
+OptionsAlt:
+ CF_Token API Token
+ CF_Account_ID Account ID
 '
+dns_cf_add() { echo "fake add $1"; return 0; }
+dns_cf_rm() { echo "fake remove $1"; return 0; }
 `, 0o644)
 
 	makeCertDir(t, home, "old.example", false, "dns_ali", 8)
@@ -165,6 +179,31 @@ Options:
 		`old.example|"2048"|no||LetsEncrypt.org|2026-11-01T00:00:00Z|2026-12-01T00:00:00Z`,
 		`fresh.example|"ec-256"|www.fresh.example||LetsEncrypt.org|2026-11-20T00:00:00Z|2027-06-01T00:00:00Z`,
 	}, "\n")+"\n", 0o644)
+
+	cf := &cfZoneStub{zones: []string{"old.example", "elsewhere.test"}}
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cf.mu.Lock()
+		fail, zones := cf.fail, append([]string(nil), cf.zones...)
+		cf.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if fail {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"success":false,"errors":[{"code":403,"message":"Authentication error"}]}`)
+			return
+		}
+		type zone struct {
+			Name string `json:"name"`
+		}
+		result := make([]zone, 0, len(zones))
+		for _, z := range zones {
+			result = append(result, zone{Name: z})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true, "result": result,
+			"result_info": map[string]int{"total_pages": 1},
+		})
+	}))
+	t.Cleanup(cfSrv.Close)
 
 	rec := &notifyRecorder{}
 	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +266,7 @@ log:
 	client := acme.NewClient(cfg.ACME.Home, cfg.ACME.Command, cfg.ACME.LogFile, 10*time.Second)
 	// The fake script reads its state from the environment.
 	client.Env = []string{"FAKE_ACME_STATE=" + state}
+	client.CloudflareBase = cfSrv.URL
 	notifier := jobs.NewNotifier(hist, manager, logger)
 	runner, err := jobs.NewRunner(hist, client, manager, notifier, logger)
 	if err != nil {
@@ -240,7 +280,7 @@ log:
 		t.Fatal(err)
 	}
 	h := &harness{t: t, srv: server, cfg: manager, hist: hist, client: client, runner: runner,
-		home: home, state: state, config: configPath, notify: rec}
+		home: home, state: state, config: configPath, notify: rec, cf: cf}
 	h.http = httptest.NewServer(server.Handler())
 	t.Cleanup(h.http.Close)
 	return h

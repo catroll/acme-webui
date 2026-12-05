@@ -515,74 +515,87 @@ func TestDNSDetectsAccountConfProviders(t *testing.T) {
 	}
 }
 
-func TestDNSTestFlow(t *testing.T) {
+func TestDNSTestOneClick(t *testing.T) {
 	h := newHarness(t, nil)
-	if resp, _ := h.post("/dns", url.Values{
-		"hook": {"dns_ali"}, "cred_Ali_Key": {"test-key"}, "cred_Ali_Secret": {"test-secret"},
-	}); resp.StatusCode != http.StatusSeeOther {
+	resp, _ := h.post("/dns", url.Values{
+		"hook": {"dns_cf"}, "cred_CF_Token": {"test-token"}, "cred_CF_Account_ID": {"test-account"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("save provider: status %d", resp.StatusCode)
 	}
 
-	_, dnsPage := h.get("/dns")
-	if !strings.Contains(dnsPage, `href="/dns/dns_ali/test"`) {
-		t.Error("the DNS page has no Test link for the configured provider")
-	}
-	resp, body := h.get("/dns/dns_ali/test")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("test page status %d", resp.StatusCode)
-	}
-	for _, want := range []string{"Run test", "_acme-challenge", "old.example", "fresh.example", "Ali_Key"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("test page does not contain %q", want)
-		}
-	}
-
-	resp, _ = h.post("/dns/dns_ali/test", url.Values{"domain": {"old.example"}})
+	resp, _ = h.post("/dns/dns_cf/test", nil)
 	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/jobs/") {
 		t.Fatalf("start: status %d location %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	job := h.lastJob(t)
-	if job.Kind != "dns-test" || job.Hook != "dns_ali" || job.Domain != "old.example" {
+	if job.Kind != "dns-test" || job.Hook != "dns_cf" {
 		t.Fatalf("job = %+v", job)
 	}
 	if job.Status != history.StatusSuccess {
 		t.Fatalf("status %s (%s)", job.Status, job.Summary)
 	}
-	if !strings.Contains(job.Summary, "credentials work") {
-		t.Errorf("summary = %q", job.Summary)
+	for _, want := range []string{"credentials work", "2 zone(s) visible", "acme-webui-"} {
+		if !strings.Contains(job.Summary, want) {
+			t.Errorf("summary %q does not contain %q", job.Summary, want)
+		}
+	}
+	if !strings.Contains(job.Summary, "old.example") {
+		t.Errorf("summary %q should prefer the zone of a managed certificate", job.Summary)
 	}
 	logText := readFile(t, job.LogPath)
-	if !strings.Contains(logText, "fake add _acme-challenge.old.example") ||
-		!strings.Contains(logText, "verified _acme-challenge.old.example") {
-		t.Errorf("log = %s", logText)
+	if !strings.Contains(logText, "fake add acme-webui-") {
+		t.Errorf("log does not show the TXT write: %s", logText)
 	}
 	// A DNS test is not a rotation: no push.
 	time.Sleep(100 * time.Millisecond)
 	if hits := h.notify.list(); len(hits) != 0 {
 		t.Errorf("DNS test pushed a message: %+v", hits)
 	}
+}
 
-	// Invalid input keeps the typed value and does not queue a job.
-	before := h.jobCount()
-	resp, body = h.post("/dns/dns_ali/test", url.Values{"domain": {"bad_domain!"}})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("invalid domain: status %d", resp.StatusCode)
+func TestDNSTestZoneListingFails(t *testing.T) {
+	h := newHarness(t, nil)
+	if resp, _ := h.post("/dns", url.Values{
+		"hook": {"dns_cf"}, "cred_CF_Token": {"test-token"}, "cred_CF_Account_ID": {"test-account"},
+	}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save provider: status %d", resp.StatusCode)
 	}
-	if !strings.Contains(body, "bad_domain!") || !strings.Contains(body, "not a valid domain") {
-		t.Error("the invalid value or message is missing")
-	}
-	if h.jobCount() != before {
-		t.Error("a job was queued for an invalid domain")
-	}
-	resp, _ = h.post("/dns/dns_ali/test", url.Values{"domain": {"*.example.com"}})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("wildcard domain: status %d, want 400", resp.StatusCode)
-	}
+	h.cf.mu.Lock()
+	h.cf.fail = true
+	h.cf.mu.Unlock()
 
-	// A hook without credentials cannot be tested.
-	resp, _ = h.get("/dns/dns_debug/test")
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Errorf("unconfigured hook: status %d, want 303", resp.StatusCode)
+	if resp, _ := h.post("/dns/dns_cf/test", nil); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("start: status %d", resp.StatusCode)
+	}
+	job := h.lastJob(t)
+	if job.Status != history.StatusFailed {
+		t.Fatalf("status %s", job.Status)
+	}
+	if !strings.Contains(job.Summary, "zone listing failed") || !strings.Contains(job.Summary, "Authentication error") {
+		t.Errorf("summary %q", job.Summary)
+	}
+	if logText := readFile(t, job.LogPath); !strings.Contains(logText, "Authentication error") {
+		t.Errorf("log = %s", logText)
+	}
+}
+
+func TestDNSTestUnsupportedHook(t *testing.T) {
+	h := newHarness(t, nil)
+	if resp, _ := h.post("/dns", url.Values{
+		"hook": {"dns_debug"}, "cred_DEBUG_TOKEN": {"token"},
+	}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save provider: status %d", resp.StatusCode)
+	}
+	if resp, _ := h.post("/dns/dns_debug/test", nil); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("start: status %d", resp.StatusCode)
+	}
+	job := h.lastJob(t)
+	if job.Status != history.StatusFailed {
+		t.Fatalf("status %s", job.Status)
+	}
+	if !strings.Contains(job.Summary, "does not support listing zones") {
+		t.Errorf("summary %q", job.Summary)
 	}
 }
 

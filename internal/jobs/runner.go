@@ -120,8 +120,8 @@ func (r *Runner) Submit(ctx context.Context, req Request) (history.Job, error) {
 	if kind == KindIssue && (req.Issue == nil || req.Issue.Domain == "") {
 		return history.Job{}, errors.New("issue needs a request")
 	}
-	if kind == KindDNSTest && (req.Domain == "" || req.Hook == "") {
-		return history.Job{}, errors.New("dns-test needs a domain and a hook")
+	if kind == KindDNSTest && req.Hook == "" {
+		return history.Job{}, errors.New("dns-test needs a hook")
 	}
 	domain := req.Domain
 	if kind == KindIssue {
@@ -182,6 +182,7 @@ func (r *Runner) execute(t task) {
 	}
 
 	var result acme.Result
+	var dns *dnsTestOutcome
 	switch job.Kind {
 	case KindIssue:
 		req := *t.issue
@@ -198,18 +199,17 @@ func (r *Runner) execute(t task) {
 	case KindRemove:
 		result = r.client.Remove(ctx, job.Domain, job.ECC)
 	case KindDNSTest:
-		provider, ok := r.cfg.Current().DNSProviderByHook(t.hook)
-		if !ok {
-			result = acme.Result{Err: fmt.Errorf("provider %s is not configured", t.hook), ExitCode: -1}
-			break
-		}
-		result = r.client.TestDNSHook(ctx, t.hook, job.Domain, newTXTValue(), provider.CredentialEnv(), 120*time.Second)
+		dns, result = r.dnsTest(ctx, t.hook)
 	default:
 		result = acme.Result{Err: fmt.Errorf("unknown job kind %q", job.Kind), ExitCode: -1}
 	}
 
 	redacted := redactSecrets(result.Output, r.secretValues())
-	body := header + "$ acme.sh " + strings.Join(result.Args, " ") + "\n\n" + redacted + "\n"
+	command := ""
+	if len(result.Args) > 0 {
+		command = "$ acme.sh " + strings.Join(result.Args, " ") + "\n\n"
+	}
+	body := header + command + redacted + "\n"
 	if result.Err != nil {
 		body += "\nerror: " + result.Err.Error() + "\n"
 	}
@@ -230,7 +230,13 @@ func (r *Runner) execute(t task) {
 		status = history.StatusFailed
 	}
 
-	summary, cert := r.summarize(ctx, job, status, result)
+	var summary string
+	var cert *acme.Cert
+	if job.Kind == KindDNSTest {
+		summary = dnsTestSummary(status, result, dns)
+	} else {
+		summary, cert = r.summarize(ctx, job, status, result)
+	}
 	finished, err := r.hist.Finish(job.ID, status, result.ExitCode, summary)
 	if err != nil {
 		r.logger.Error("cannot finish job", "job", job.ID, "err", err)
@@ -241,6 +247,125 @@ func (r *Runner) execute(t task) {
 	}
 	r.logger.Info("job finished", "job", job.ID, "kind", job.Kind, "domain", job.Domain,
 		"status", status, "exit", result.ExitCode, "duration_ms", result.Duration.Milliseconds())
+}
+
+// dnsTestOutcome carries what the DNS test learned, for the job summary and log.
+type dnsTestOutcome struct {
+	zones    int
+	record   string
+	fallback bool
+	listErr  error
+}
+
+// dnsTest lists the zones the credentials can see, picks one (preferring a zone
+// that carries a certificate from this panel), then writes a random TXT record
+// there, waits for it to resolve and removes it.
+func (r *Runner) dnsTest(ctx context.Context, hook string) (*dnsTestOutcome, acme.Result) {
+	outcome := &dnsTestOutcome{}
+	provider, ok := r.cfg.Current().DNSProviderByHook(hook)
+	if !ok {
+		err := fmt.Errorf("provider %s is not configured", hook)
+		outcome.listErr = err
+		return outcome, acme.Result{Err: err, ExitCode: -1, Output: err.Error()}
+	}
+	env := provider.CredentialEnv()
+	zones, err := r.client.ListZones(ctx, hook, env)
+	if errors.Is(err, acme.ErrZoneListUnsupported) {
+		// No zone API for this hook: fall back to a certificate that uses it.
+		outcome.fallback = true
+		domains := r.certDomainsForHook(ctx, hook)
+		if len(domains) == 0 {
+			err = fmt.Errorf("%s does not support listing zones and no certificate uses it; issue a certificate with it to test the credentials", hook)
+			outcome.listErr = err
+			return outcome, acme.Result{Err: err, ExitCode: -1, Output: err.Error()}
+		}
+		zones = domains
+	} else if err != nil {
+		outcome.listErr = err
+		return outcome, acme.Result{Err: err, ExitCode: -1, Output: "zone listing failed: " + err.Error()}
+	}
+	if len(zones) == 0 {
+		err = errors.New("the credentials listed no zones")
+		outcome.listErr = err
+		return outcome, acme.Result{Err: err, ExitCode: -1, Output: err.Error()}
+	}
+	outcome.zones = len(zones)
+
+	zone := zones[0]
+	if !outcome.fallback {
+		// Prefer any zone the panel already issues for, whichever hook that
+		// certificate used: it is the zone the operator actually cares about.
+		zone = chooseZone(zones, r.certDomainsForHook(ctx, ""))
+	}
+	outcome.record = "acme-webui-" + randomHex(4) + "." + zone
+	result := r.client.TestDNSRecord(ctx, hook, outcome.record, newTXTValue(), env, 120*time.Second)
+	return outcome, result
+}
+
+// chooseZone prefers a zone that is already used by a certificate managed here,
+// so the test writes into the zone the panel actually issues for.
+func chooseZone(zones, certDomains []string) string {
+	for _, zone := range zones {
+		for _, domain := range certDomains {
+			if domain == zone || strings.HasSuffix(domain, "."+zone) {
+				return zone
+			}
+		}
+	}
+	return zones[0]
+}
+
+// certDomainsForHook lists certificate domains, optionally only those issued
+// with a given hook (hook == "" means all certificates).
+func (r *Runner) certDomainsForHook(ctx context.Context, hook string) []string {
+	certs, err := r.client.List(ctx)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, cert := range certs {
+		if hook != "" {
+			conf, err := r.client.Conf(cert.Domain, cert.ECC)
+			if err != nil || conf["Le_Webroot"] != hook {
+				continue
+			}
+		}
+		if !seen[cert.Domain] {
+			seen[cert.Domain] = true
+			out = append(out, cert.Domain)
+		}
+	}
+	return out
+}
+
+func dnsTestSummary(status string, result acme.Result, outcome *dnsTestOutcome) string {
+	switch {
+	case outcome != nil && outcome.listErr != nil:
+		msg := outcome.listErr.Error()
+		if len(msg) > 300 {
+			msg = msg[:300] + "..."
+		}
+		return "zone listing failed: " + msg
+	case outcome != nil && outcome.record == "":
+		return "could not pick a test record"
+	case status == history.StatusSuccess:
+		msg := fmt.Sprintf("credentials work: %d zone(s) visible; wrote and removed TXT %s", outcome.zones, outcome.record)
+		if outcome.fallback {
+			msg += " (zone taken from an existing certificate)"
+		}
+		return msg
+	}
+	lines := strings.Split(strings.TrimSpace(result.Output), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			if len(line) > 300 {
+				line = line[:300]
+			}
+			return "TXT test failed: " + line
+		}
+	}
+	return "TXT test failed"
 }
 
 // providerEnv returns the credentials of the DNS hook a certificate was issued
@@ -276,6 +401,14 @@ func (r *Runner) secretValues() []string {
 
 // newTXTValue is the TXT value the DNS test writes: random, so a leftover
 // record is obviously a test artifact and cannot collide with a challenge.
+func randomHex(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "00000000"
+	}
+	return hex.EncodeToString(buf)
+}
+
 func newTXTValue() string {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {

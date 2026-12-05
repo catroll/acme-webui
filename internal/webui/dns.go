@@ -99,69 +99,9 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "dns", http.StatusOK, view)
 }
 
-type dnsTestView struct {
-	basePage
-	Hook       acme.DNSHook
-	Keys       []string
-	Domains    []string
-	FormDomain string
-	Error      string
-}
-
-func (s *Server) dnsTestPage(w http.ResponseWriter, r *http.Request) {
-	s.renderDNSTest(w, r, r.PathValue("hook"), "", "", http.StatusOK)
-}
-
-func (s *Server) renderDNSTest(w http.ResponseWriter, r *http.Request, hookName, domain, formError string, status int) {
-	hook, err := s.findHook(hookName)
-	if err != nil {
-		s.renderError(w, r, http.StatusBadGateway, "cannot read dnsapi: "+err.Error())
-		return
-	}
-	if hook == nil {
-		s.renderError(w, r, http.StatusNotFound, "unknown DNS provider "+hookName)
-		return
-	}
-	provider, ok := s.cfg.Current().DNSProviderByHook(hook.Name)
-	if !ok {
-		s.redirect(w, r, "/dns?hook="+hook.Name, "warn",
-			"save or import the credentials for "+hook.Name+" before testing them")
-		return
-	}
-	view := dnsTestView{
-		basePage:   s.base(r, "Test "+hook.Name, "dns"),
-		Hook:       *hook,
-		Keys:       providerKeys(provider),
-		Domains:    s.domainsForHook(r, hook.Name),
-		FormDomain: domain,
-		Error:      formError,
-	}
-	s.render(w, r, "dns_test", status, view)
-}
-
-// domainsForHook lists certificates issued with this hook; their zones are the
-// best guess for a test domain.
-func (s *Server) domainsForHook(r *http.Request, hook string) []string {
-	certs, err := s.client.List(r.Context())
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, cert := range certs {
-		conf, err := s.client.Conf(cert.Domain, cert.ECC)
-		if err != nil || conf["Le_Webroot"] != hook {
-			continue
-		}
-		if !seen[cert.Domain] {
-			seen[cert.Domain] = true
-			out = append(out, cert.Domain)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
+// dnsTestStart runs the one-click provider test: list the zones the key can
+// see, pick one, write a random TXT record there, verify it resolves and remove
+// it. No domain input is needed.
 func (s *Server) dnsTestStart(w http.ResponseWriter, r *http.Request) {
 	hookName := r.PathValue("hook")
 	hook, err := s.findHook(hookName)
@@ -178,28 +118,16 @@ func (s *Server) dnsTestStart(w http.ResponseWriter, r *http.Request) {
 			"save or import the credentials for "+hook.Name+" before testing them")
 		return
 	}
-	raw := strings.TrimSpace(r.FormValue("domain"))
-	domain, err := normalizeDomain(raw)
-	if err != nil {
-		s.renderDNSTest(w, r, hook.Name, raw, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if strings.HasPrefix(domain, "*.") {
-		s.renderDNSTest(w, r, hook.Name, raw,
-			"enter a plain domain for the test: the TXT record is written under that name, not a wildcard",
-			http.StatusBadRequest)
-		return
-	}
 	job, err := s.runner.Submit(r.Context(), jobs.Request{
 		Kind: jobs.KindDNSTest, Trigger: jobs.TriggerManual, Actor: s.identity(r),
-		Domain: domain, Hook: hook.Name,
+		Hook: hook.Name,
 	})
 	if err != nil {
-		s.renderDNSTest(w, r, hook.Name, raw, "cannot start the test: "+err.Error(), http.StatusInternalServerError)
+		s.redirect(w, r, "/dns?hook="+hook.Name, "danger", "cannot start the test: "+err.Error())
 		return
 	}
 	s.redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), "info",
-		"testing "+hook.Name+" with a TXT record under "+domain)
+		"testing "+hook.Name+": listing zones, then writing and removing a temporary TXT record")
 }
 
 // detectFromAccountConf matches the credential names acme.sh stores in
