@@ -21,9 +21,20 @@ type dnsProviderView struct {
 	InAccount bool
 }
 
+// detectedProvider is a credential set found in acme.sh's account.conf that
+// the panel does not manage yet. acme.sh reads account.conf itself; listing it
+// here makes an existing setup visible and offers a one-click import.
+type detectedProvider struct {
+	Hook  string
+	Title string
+	Site  string
+	Keys  []string
+}
+
 type dnsView struct {
 	basePage
 	Providers   []dnsProviderView
+	Detected    []detectedProvider
 	Hooks       []acme.DNSHook
 	Selected    *acme.DNSHook
 	SelectedSet map[string]string
@@ -43,8 +54,13 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	current := s.cfg.Current()
+	account := s.client.AccountConfCredentials()
 	view := dnsView{basePage: s.base(r, "DNS API", "dns"), Hooks: hooks,
-		Account: s.client.AccountConfCredentials(), ConfigPath: s.cfg.Path()}
+		Account: account, ConfigPath: s.cfg.Path()}
+	configured := map[string]bool{}
+	for _, p := range current.DNSProviders {
+		configured[p.Hook] = true
+	}
 	for _, p := range current.DNSProviders {
 		item := dnsProviderView{Hook: p.Hook, Note: p.Note, Masked: map[string]string{}, InAccount: true}
 		if hook, found := byName[p.Hook]; found {
@@ -59,6 +75,8 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 		}
 		view.Providers = append(view.Providers, item)
 	}
+
+	view.Detected = detectFromAccountConf(hooks, account, configured)
 
 	if name := r.URL.Query().Get("hook"); name != "" {
 		if hook, ok := byName[name]; ok {
@@ -77,6 +95,29 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, r, "dns", http.StatusOK, view)
+}
+
+// detectFromAccountConf matches the credential names acme.sh stores in
+// account.conf (SAVED_* keys) against each hook's documented options. Hooks
+// already present in the panel config are skipped: they are listed above.
+func detectFromAccountConf(hooks []acme.DNSHook, account, configured map[string]bool) []detectedProvider {
+	var out []detectedProvider
+	for _, hook := range hooks {
+		if configured[hook.Name] || len(hook.Options) == 0 {
+			continue
+		}
+		var keys []string
+		for _, opt := range hook.Options {
+			if account[opt.Name] {
+				keys = append(keys, opt.Name)
+			}
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		out = append(out, detectedProvider{Hook: hook.Name, Title: hook.Title, Site: hook.Site, Keys: keys})
+	}
+	return out
 }
 
 func providerKeys(p config.DNSProvider) []string {

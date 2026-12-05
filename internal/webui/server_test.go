@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"acme-webui/internal/acme"
 	"acme-webui/internal/config"
 	"acme-webui/internal/history"
 )
@@ -434,9 +435,45 @@ func TestDNSCredentialsStoredMasked(t *testing.T) {
 	}
 }
 
+func TestDNSDetectsAccountConfProviders(t *testing.T) {
+	h := newHarness(t, nil)
+	writeFile(t, filepath.Join(h.home, "account.conf"),
+		"ACCOUNT_EMAIL='a@example.com'\nSAVED_Ali_Key='k'\nSAVED_Ali_Secret='s'\nSAVED_CF_Token='t'\n", 0o600)
+
+	resp, body := h.get("/dns")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		"Found in acme.sh account.conf",
+		"dns_ali",
+		"Ali_Key",
+		"Ali_Secret",
+		`action="/dns/dns_ali/import"`,
+		"dns_cf",
+		"CF_Token",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("DNS page does not list %q", want)
+		}
+	}
+	// The values themselves must not be rendered.
+	for _, secret := range []string{"imported-key", "'k'", "'s'", "'t'"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("DNS page leaks %q", secret)
+		}
+	}
+}
+
 func TestDNSImportFromAccountConf(t *testing.T) {
 	h := newHarness(t, nil)
 	writeFile(t, filepath.Join(h.home, "account.conf"), "ACCOUNT_EMAIL='a@example.com'\nSAVED_Ali_Key='imported-key'\nSAVED_Ali_Secret='imported-secret'\n", 0o600)
+
+	_, before := h.get("/dns")
+	if !strings.Contains(before, "Found in acme.sh account.conf") {
+		t.Fatal("detected section missing before import")
+	}
+
 	resp, _ := h.post("/dns/dns_ali/import", url.Values{})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
@@ -444,6 +481,35 @@ func TestDNSImportFromAccountConf(t *testing.T) {
 	provider, ok := h.cfg.Current().DNSProviderByHook("dns_ali")
 	if !ok || provider.Credentials["Ali_Key"] != "imported-key" || provider.Credentials["Ali_Secret"] != "imported-secret" {
 		t.Errorf("imported provider = %+v", provider)
+	}
+
+	_, after := h.get("/dns")
+	if strings.Contains(after, "Found in acme.sh account.conf") {
+		t.Error("the imported provider is still listed as detected")
+	}
+	if !strings.Contains(after, "****-key") {
+		t.Error("the imported provider is not shown in the configured table")
+	}
+}
+
+func TestDetectFromAccountConf(t *testing.T) {
+	hooks := []acme.DNSHook{
+		{Name: "dns_ali", Options: []acme.DNSOption{{Name: "Ali_Key"}, {Name: "Ali_Secret"}}},
+		{Name: "dns_cf", Options: []acme.DNSOption{{Name: "CF_Token"}}},
+		{Name: "dns_none", Options: nil},
+	}
+	account := map[string]bool{"Ali_Key": true, "Ali_Secret": true, "CF_Token": true}
+	got := detectFromAccountConf(hooks, account, map[string]bool{})
+	if len(got) != 2 || got[0].Hook != "dns_ali" || len(got[0].Keys) != 2 || got[1].Hook != "dns_cf" {
+		t.Errorf("detected = %+v", got)
+	}
+	// A partially stored set is still shown; a configured hook is not.
+	partial := detectFromAccountConf(hooks, map[string]bool{"Ali_Key": true}, map[string]bool{})
+	if len(partial) != 1 || len(partial[0].Keys) != 1 || partial[0].Keys[0] != "Ali_Key" {
+		t.Errorf("partial = %+v", partial)
+	}
+	if left := detectFromAccountConf(hooks, account, map[string]bool{"dns_ali": true, "dns_cf": true}); len(left) != 0 {
+		t.Errorf("configured hooks listed again: %+v", left)
 	}
 }
 

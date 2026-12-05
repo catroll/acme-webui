@@ -141,6 +141,13 @@ Options:
  DEBUG_TOKEN Debug token
 '
 `, 0o644)
+	writeFile(t, filepath.Join(home, "dnsapi", "dns_cf.sh"), `#!/usr/bin/bash
+dns_cf_info='Cloudflare
+Site: cloudflare.com
+Options:
+ CF_Token API token
+'
+`, 0o644)
 
 	makeCertDir(t, home, "old.example", false, "dns_ali", 8)
 	makeCertDir(t, home, "fresh.example", true, "dns_ali", 200)

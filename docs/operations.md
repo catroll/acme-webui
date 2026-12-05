@@ -158,8 +158,12 @@ own copy in `account.conf` (it saves what it is given); both are fine, and the
 config file wins for jobs started here. The UI only shows a masked tail; an
 empty field keeps the current value, the `clear` checkbox removes all values.
 **Import** copies matching `SAVED_*` values from `account.conf` into the config
-file. A provider whose credentials exist in neither place still appears in the
-issue form; acme.sh will fail the challenge and the job log says why.
+file. The DNS API page also lists the credential sets it finds in
+`account.conf` that the panel does not manage yet, showing which credential
+names are present (never the values) with a one-click Import, so an existing
+acme.sh setup is visible instead of silently absent from the panel. A provider
+whose credentials exist in neither place still appears in the issue form;
+acme.sh will fail the challenge and the job log says why.
 
 **Logs.** The acme.sh log page supports tail (100-5000 lines), case-insensitive
 filter, download, and rotation to `.1/.2/.3`. Only files named like the live log
