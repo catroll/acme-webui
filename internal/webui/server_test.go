@@ -307,6 +307,10 @@ func TestRemoveFlow(t *testing.T) {
 	if !strings.Contains(job.Summary, "removed") {
 		t.Errorf("summary %q", job.Summary)
 	}
+	time.Sleep(100 * time.Millisecond)
+	if hits := h.notify.list(); len(hits) != 0 {
+		t.Errorf("removing a certificate pushed a message: %+v", hits)
+	}
 	// Wrong confirmation is refused without starting a job.
 	before, _ := h.store.CountJobs(t.Context(), "", "", "")
 	resp, _ = h.post("/certs/fresh.example/ecc/remove", url.Values{"confirm": {"wrong"}})

@@ -49,7 +49,7 @@
             <tr>
               <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
               <td class="small text-nowrap">{{at .CreatedAt}}<div class="text-body-tertiary">{{ago .CreatedAt}}</div></td>
-              <td class="small">{{if .Domain}}<a href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">{{.Domain}}</a>{{else}}—{{end}}</td>
+              <td class="small">{{if .Domain}}{{if eq .Kind "remove"}}{{.Domain}}{{else}}<a href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">{{.Domain}}</a>{{end}}{{else}}—{{end}}</td>
               <td class="small">{{jobKindLabel .Kind}}{{if .Force}} <span class="badge text-bg-warning">force</span>{{end}}</td>
               <td class="small">{{.Trigger}}{{if .Actor}}<div class="text-body-tertiary">{{.Actor}}</div>{{end}}</td>
               <td>{{template "jobStatus" .Status}}</td>

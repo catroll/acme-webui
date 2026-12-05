@@ -16,7 +16,7 @@
         <div class="table-responsive">
           <table class="table table-sm mb-0">
             <tbody>
-              <tr><th class="w-25">Certificate</th><td>{{if .Job.Domain}}<a href="/certs/{{.Job.Domain}}/{{if .Job.ECC}}ecc{{else}}rsa{{end}}">{{.Job.Domain}}</a>{{else}}—{{end}}</td></tr>
+              <tr><th class="w-25">Certificate</th><td>{{if .Job.Domain}}{{if eq .Job.Kind "remove"}}{{.Job.Domain}} <span class="small text-body-secondary">(removed)</span>{{else}}<a href="/certs/{{.Job.Domain}}/{{if .Job.ECC}}ecc{{else}}rsa{{end}}">{{.Job.Domain}}</a>{{end}}{{else}}—{{end}}</td></tr>
               <tr><th>Kind</th><td>{{jobKindLabel .Job.Kind}}{{if .Job.Force}} <span class="badge text-bg-warning">force</span>{{end}}</td></tr>
               <tr><th>Trigger</th><td>{{.Job.Trigger}}{{if .Job.Actor}} · {{.Job.Actor}}{{end}}</td></tr>
               <tr><th>Created</th><td>{{at .Job.CreatedAt}}</td></tr>
