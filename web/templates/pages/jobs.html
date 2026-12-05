@@ -32,7 +32,7 @@
           </div>
           <div class="col-8 col-md-4">
             <label class="form-label small mb-1" for="f-domain">Domain</label>
-            <input class="form-control form-control-sm" id="f-domain" name="domain" value="{{.Domain}}" placeholder="contains…">
+            <input class="form-control form-control-sm" id="f-domain" name="domain" value="{{.Domain}}" placeholder="contains...">
           </div>
           <div class="col-4 col-md-2 d-grid">
             <button class="btn btn-sm btn-outline-primary" type="submit">Filter</button>
@@ -49,7 +49,7 @@
             <tr>
               <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
               <td class="small text-nowrap">{{at .CreatedAt}}<div class="text-body-tertiary">{{ago .CreatedAt}}</div></td>
-              <td class="small">{{if .Domain}}{{if eq .Kind "remove"}}{{.Domain}}{{else}}<a href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">{{.Domain}}</a>{{end}}{{else}}—{{end}}</td>
+              <td class="small">{{if .Domain}}{{if eq .Kind "remove"}}{{.Domain}}{{else}}<a href="/certs/{{.Domain}}/{{if .ECC}}ecc{{else}}rsa{{end}}">{{.Domain}}</a>{{end}}{{else}}&mdash;{{end}}</td>
               <td class="small">{{jobKindLabel .Kind}}{{if .Force}} <span class="badge text-bg-warning">force</span>{{end}}</td>
               <td class="small">{{.Trigger}}{{if .Actor}}<div class="text-body-tertiary">{{.Actor}}</div>{{end}}</td>
               <td>{{template "jobStatus" .Status}}</td>
@@ -98,8 +98,8 @@
       <div class="card-header">Schedule</div>
       <div class="card-body small">
         {{if .Schedule.Enabled}}
-          <p class="mb-1">In-app scheduler <span class="badge text-bg-success">enabled</span> · <code>{{.Schedule.Spec}}</code></p>
-          <p class="mb-0">next run {{at .Schedule.Next}} · <a href="/settings">change</a></p>
+          <p class="mb-1">In-app scheduler <span class="badge text-bg-success">enabled</span> &middot; <code>{{.Schedule.Spec}}</code></p>
+          <p class="mb-0">next run {{at .Schedule.Next}} &middot; <a href="/settings">change</a></p>
         {{else}}
           <p class="mb-1">In-app scheduler <span class="badge text-bg-secondary">disabled</span></p>
           <p class="mb-0">Renewals are owned by the host crontab: <a href="/settings">details</a></p>

@@ -7,8 +7,8 @@
 #   2. create acme-webui.yaml from the example when it is missing (never
 #      overwrites an existing config)
 #   3. enable acme.sh's own log so the Logs page has something to show
-#   4. install deploy/acme-webui.service as a user unit (backing up a differing
-#      installed copy) and start it
+#   4. render deploy/acme-webui.service with this checkout's path, install it as
+#      a user unit (backing up a differing installed copy) and start it
 #
 # The service keeps its state in the systemd state directory
 # (~/.local/state/acme-webui); a local `make run` uses ./.data from the config.
@@ -26,6 +26,8 @@ BIN="$PROJECT_DIR/bin/acme-webui"
 UNIT_SRC="$PROJECT_DIR/deploy/acme-webui.service"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT_DST="$SYSTEMD_USER_DIR/acme-webui.service"
+UNIT_RENDERED=$(mktemp)
+trap 'rm -f "$UNIT_RENDERED"' EXIT
 START=1
 WITH_CADDY=0
 
@@ -42,6 +44,7 @@ for arg in "$@"; do
 done
 
 log() { echo "==> $*"; }
+render_unit() { sed "s|@PROJECT_DIR@|$PROJECT_DIR|g" "$UNIT_SRC"; }
 die() { echo "error: $*" >&2; exit 1; }
 
 # --- 1. build --------------------------------------------------------------
@@ -59,7 +62,7 @@ if [ -f "$CONFIG" ]; then
 	log "config exists: $CONFIG (left untouched)"
 else
 	cp "$EXAMPLE" "$CONFIG"
-	log "created $CONFIG from the example — set notify.ntfy.topic and auth.allowed_origins"
+	log "created $CONFIG from the example - set notify.ntfy.topic and auth.allowed_origins"
 fi
 
 # --- 3. acme.sh log --------------------------------------------------------
@@ -72,12 +75,14 @@ fi
 
 # --- 4. user unit ----------------------------------------------------------
 mkdir -p "$SYSTEMD_USER_DIR"
-if [ -f "$UNIT_DST" ] && ! cmp -s "$UNIT_SRC" "$UNIT_DST"; then
+render_unit >"$UNIT_RENDERED"
+if [ -f "$UNIT_DST" ] && ! cmp -s "$UNIT_RENDERED" "$UNIT_DST"; then
 	backup="$UNIT_DST.bak.$(date +%Y%m%d-%H%M%S)"
 	cp -p "$UNIT_DST" "$backup"
 	log "installed unit differed; backup: $backup"
 fi
-install -m 0644 "$UNIT_SRC" "$UNIT_DST"
+install -m 0644 "$UNIT_RENDERED" "$UNIT_DST"
+rm -f "$UNIT_RENDERED"
 log "unit installed: $UNIT_DST"
 
 systemctl --user daemon-reload

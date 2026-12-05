@@ -47,7 +47,7 @@
         <div class="stat-label">acme.sh</div>
         <div class="stat-value fs-5">{{.AcmeVersion}}</div>
         <div class="small text-body-secondary">
-          log {{humanSize .LogSize}}{{if not .LogMod.IsZero}} · written {{ago .LogMod}}{{end}}
+          log {{humanSize .LogSize}}{{if not .LogMod.IsZero}} &middot; written {{ago .LogMod}}{{end}}
         </div>
       </div>
     </div>
@@ -96,7 +96,7 @@
             <tr>
               <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
               <td class="small">{{at .CreatedAt}}</td>
-              <td class="small">{{if .Domain}}{{.Domain}}{{else}}—{{end}}</td>
+              <td class="small">{{if .Domain}}{{.Domain}}{{else}}&mdash;{{end}}</td>
               <td class="small">{{jobKindLabel .Kind}}</td>
               <td>{{template "jobStatus" .Status}}</td>
               <td>{{template "jobSummary" .Summary}}</td>
@@ -117,7 +117,7 @@
         {{range .Health}}
         <li class="list-group-item d-flex justify-content-between align-items-center gap-2">
           <span>
-            <span class="me-2 {{if .OK}}text-success{{else}}text-danger{{end}}">{{if .OK}}●{{else}}○{{end}}</span>
+            <span class="me-2 {{if .OK}}text-success{{else}}text-danger{{end}}">{{if .OK}}&#9679;{{else}}&#9675;{{end}}</span>
             {{.Name}}
           </span>
           <code class="small text-body-secondary text-truncate">{{.Value}}</code>
@@ -159,7 +159,7 @@
         {{range .Notifications}}
         <li class="list-group-item small">
           <div class="d-flex justify-content-between gap-2">
-            <span><span class="badge text-bg-{{notifyClass .Status}}">{{.Status}}</span> {{.Event}} · {{.Domain}}</span>
+            <span><span class="badge text-bg-{{notifyClass .Status}}">{{.Status}}</span> {{.Event}} &middot; {{.Domain}}</span>
             <span class="text-body-secondary">{{ago .CreatedAt}}</span>
           </div>
           {{if .Detail}}<div class="text-danger-emphasis text-truncate">{{truncate .Detail 120}}</div>{{end}}

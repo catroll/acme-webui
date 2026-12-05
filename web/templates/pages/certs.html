@@ -52,12 +52,12 @@
           <div>
             <label class="form-label" for="dnsHook">DNS provider</label>
             <input class="form-control form-control-sm mb-2" id="hookFilter" type="search"
-                   placeholder="Filter providers…" autocomplete="off">
+                   placeholder="Filter providers..." autocomplete="off">
             <select class="form-select font-monospace" id="dnsHook" name="dns_hook" required>
-              <option value="">choose…</option>
+              <option value="">choose...</option>
               {{range .Hooks}}
               <option value="{{.Name}}" {{if eq .Name $.Form.Hook}}selected{{end}}>
-                {{.Name}} — {{.Title}}{{if index $.Configured .Name}} (credentials stored){{end}}
+                {{.Name}} &mdash; {{.Title}}{{if index $.Configured .Name}} (credentials stored){{end}}
               </option>
               {{end}}
             </select>

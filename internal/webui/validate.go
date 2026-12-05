@@ -76,7 +76,7 @@ func validServer(v string) error {
 	}
 	u, err := url.Parse(v)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return newBadRequest("server must be a CA alias (letsencrypt, zerossl, google, …) or an https directory URL")
+		return newBadRequest("server must be a CA alias (letsencrypt, zerossl, google, ...) or an https directory URL")
 	}
 	return nil
 }

@@ -15,12 +15,12 @@ data_dir: .data
 acme:
   # The acme.sh installation this panel drives. Certificates and their
   # configuration are read from here and never copied.
-  home: /home/catroll/.acme.sh
+  home: ~/.acme.sh
   # Empty means <home>/acme.sh.
   command: ""
   # Passed to every invocation with --log. The same file is shown in the Logs
   # page and is what makes cron-driven renewals visible.
-  log_file: /home/catroll/.acme.sh/acme.sh.log
+  log_file: ~/.acme.sh/acme.sh.log
   # One acme.sh invocation may not run longer than this.
   timeout: 10m
   # Used when the issue form leaves the field empty.

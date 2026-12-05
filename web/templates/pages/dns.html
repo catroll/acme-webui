@@ -49,10 +49,10 @@
         <form method="get" action="/dns" class="row g-2 align-items-end">
           <div class="col-12 col-md-9">
             <label class="form-label" for="providerPick">Provider</label>
-            <input class="form-control form-control-sm mb-2" id="hookFilter" type="search" placeholder="Filter providers…" autocomplete="off">
+            <input class="form-control form-control-sm mb-2" id="hookFilter" type="search" placeholder="Filter providers..." autocomplete="off">
             <select class="form-select font-monospace" id="providerPick" name="hook" required>
-              <option value="">choose…</option>
-              {{range .Hooks}}<option value="{{.Name}}">{{.Name}} — {{.Title}}{{if .Site}} ({{.Site}}){{end}}</option>{{end}}
+              <option value="">choose...</option>
+              {{range .Hooks}}<option value="{{.Name}}">{{.Name}} &mdash; {{.Title}}{{if .Site}} ({{.Site}}){{end}}</option>{{end}}
             </select>
           </div>
           <div class="col-12 col-md-3 d-grid">
@@ -68,8 +68,8 @@
             <div class="fw-semibold">{{.Selected.Title}}</div>
             <div class="small text-body-secondary">
               <code>{{.Selected.Name}}</code>
-              {{if .Selected.Site}} · {{.Selected.Site}}{{end}}
-              {{if .Selected.Docs}} · <a href="https://{{.Selected.Docs}}" rel="noopener noreferrer" target="_blank">{{.Selected.Docs}}</a>{{end}}
+              {{if .Selected.Site}} &middot; {{.Selected.Site}}{{end}}
+              {{if .Selected.Docs}} &middot; <a href="https://{{.Selected.Docs}}" rel="noopener noreferrer" target="_blank">{{.Selected.Docs}}</a>{{end}}
             </div>
           </div>
           <a class="btn btn-sm btn-outline-secondary" href="/dns">Close</a>
@@ -83,7 +83,7 @@
               <label class="form-label small" for="cred_{{.Name}}">{{.Name}}</label>
               <input class="form-control font-monospace" id="cred_{{.Name}}" name="cred_{{.Name}}"
                      type="password" autocomplete="new-password"
-                     placeholder="{{with index $.SelectedSet .Name}}{{.}} — leave blank to keep{{else}}not set{{end}}">
+                     placeholder="{{with index $.SelectedSet .Name}}{{.}} &mdash; leave blank to keep{{else}}not set{{end}}">
               <div class="form-text">{{.Description}}</div>
             </div>
             {{end}}
@@ -92,7 +92,7 @@
           <div class="alert alert-warning py-2 small mb-0">
             This hook documents no credentials. Add the variable names the script reads with the
             <code>cred_&lt;NAME&gt;</code> convention: use the field below, one per line, <code>NAME=value</code>.
-            <textarea class="form-control font-monospace mt-2" name="cred_extra" rows="3" placeholder="Ali_Key=…"></textarea>
+            <textarea class="form-control font-monospace mt-2" name="cred_extra" rows="3" placeholder="Ali_Key=..."></textarea>
           </div>
           {{end}}
           <div>

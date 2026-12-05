@@ -15,7 +15,7 @@
   <div class="card-body border-bottom py-2">
     <div class="d-flex flex-wrap gap-3 small text-body-secondary mb-2">
       <span><code>{{.Path}}</code></span>
-      {{if .Exists}}<span>{{humanSize .Size}} · last written {{.Mod}}</span>{{else}}<span class="text-danger">file not found</span>{{end}}
+      {{if .Exists}}<span>{{humanSize .Size}} &middot; last written {{.Mod}}</span>{{else}}<span class="text-danger">file not found</span>{{end}}
     </div>
     <form method="get" action="/logs" class="row g-2 align-items-end">
       <div class="col-6 col-md-2">
@@ -30,7 +30,7 @@
       </div>
       <div class="col-12 col-md-4">
         <label class="form-label small mb-1" for="filter">Filter</label>
-        <input class="form-control form-control-sm font-monospace" id="filter" name="filter" value="{{.Filter}}" placeholder="domain, error, cron…">
+        <input class="form-control form-control-sm font-monospace" id="filter" name="filter" value="{{.Filter}}" placeholder="domain, error, cron...">
       </div>
       <div class="col-6 col-md-2 d-grid">
         <button class="btn btn-sm btn-outline-primary" type="submit">Load</button>
@@ -62,7 +62,7 @@
         {{range .Rotated}}
         <li class="list-group-item d-flex justify-content-between align-items-center small">
           <a href="/logs/download?file={{.Name}}" class="font-monospace">{{.Name}}</a>
-          <span class="text-body-secondary">{{humanSize .Size}} · {{.ModTime}}</span>
+          <span class="text-body-secondary">{{humanSize .Size}} &middot; {{.ModTime}}</span>
         </li>
         {{else}}
         <li class="list-group-item">{{template "empty" "No rotated copies next to the live log."}}</li>
@@ -76,8 +76,8 @@
       <ul class="list-group list-group-flush">
         {{range .Jobs}}
         <li class="list-group-item d-flex justify-content-between align-items-center small gap-2">
-          <a href="/jobs/{{.ID}}" class="text-nowrap">#{{.ID}} · {{jobKindLabel .Kind}}</a>
-          <span class="text-truncate">{{if .Domain}}{{.Domain}}{{else}}—{{end}}</span>
+          <a href="/jobs/{{.ID}}" class="text-nowrap">#{{.ID}} &middot; {{jobKindLabel .Kind}}</a>
+          <span class="text-truncate">{{if .Domain}}{{.Domain}}{{else}}&mdash;{{end}}</span>
           <span>{{template "jobStatus" .Status}}</span>
           <a href="/jobs/{{.ID}}/log" class="ms-auto text-nowrap">log</a>
         </li>

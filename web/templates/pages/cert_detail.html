@@ -87,7 +87,7 @@
               <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
               <td class="small">{{at .CreatedAt}}</td>
               <td class="small">{{jobKindLabel .Kind}}</td>
-              <td class="small">{{.Trigger}}{{if .Actor}} · {{.Actor}}{{end}}</td>
+              <td class="small">{{.Trigger}}{{if .Actor}} &middot; {{.Actor}}{{end}}</td>
               <td>{{template "jobStatus" .Status}}</td>
               <td>{{template "jobSummary" .Summary}}</td>
             </tr>

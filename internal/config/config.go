@@ -172,6 +172,7 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return cfg, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	cfg.ExpandPaths()
 	if err := cfg.Validate(); err != nil {
 		return cfg, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -211,7 +212,32 @@ func (c *Config) ApplyEnv() error {
 		}
 		c.Schedule.Enabled = &b
 	}
+	c.ExpandPaths()
 	return c.Validate()
+}
+
+// ExpandPaths resolves a leading "~" so a config can say "~/.acme.sh" instead
+// of embedding one machine's home directory. Called after loading the file and
+// after applying the environment.
+func (c *Config) ExpandPaths() {
+	c.DataDir = expandHome(c.DataDir)
+	c.ACME.Home = expandHome(c.ACME.Home)
+	c.ACME.Command = expandHome(c.ACME.Command)
+	c.ACME.LogFile = expandHome(c.ACME.LogFile)
+}
+
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 // Validate rejects values the service cannot run with.

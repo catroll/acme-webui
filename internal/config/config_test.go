@@ -131,6 +131,30 @@ func TestApplyEnv(t *testing.T) {
 	}
 }
 
+func TestExpandsHomePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := "data_dir: ~/.local/share/acme-webui\nacme:\n  home: ~/.acme.sh\n  log_file: ~/.acme.sh/acme.sh.log\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ACME.Home != filepath.Join(home, ".acme.sh") {
+		t.Errorf("home = %q", cfg.ACME.Home)
+	}
+	if cfg.ACME.LogFile != filepath.Join(home, ".acme.sh", "acme.sh.log") {
+		t.Errorf("log = %q", cfg.ACME.LogFile)
+	}
+	if cfg.DataDir != filepath.Join(home, ".local", "share", "acme-webui") {
+		t.Errorf("data = %q", cfg.DataDir)
+	}
+}
+
 func withTempDir(t *testing.T, fn func(string)) {
 	t.Helper()
 	fn(t.TempDir())

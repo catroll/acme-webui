@@ -1,4 +1,4 @@
-/* acme-webui — a thin layer on top of Bootstrap 5.3.9.
+/* acme-webui - a thin layer on top of Bootstrap 5.3.9.
    Bootstrap owns layout, components and colour; this file only adds the
    handful of patterns the panel repeats (log blocks, stat cards, small
    monospace details). Nothing here overrides a Bootstrap component. */

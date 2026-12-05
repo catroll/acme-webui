@@ -1,6 +1,6 @@
 // Package store keeps the panel's own state: job history, configured DNS
 // providers, notification log and UI-editable settings. Certificates are NOT
-// stored here — acme.sh owns those.
+// stored here - acme.sh owns those.
 package store
 
 import (

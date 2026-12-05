@@ -85,23 +85,23 @@ func formatAny(v any) string {
 		return formatAt(t)
 	case *time.Time:
 		if t == nil {
-			return "—"
+			return "-"
 		}
 		return formatAt(*t)
 	}
-	return "—"
+	return "-"
 }
 
 func formatAt(t time.Time) string {
 	if t.IsZero() {
-		return "—"
+		return "-"
 	}
 	return t.Local().Format("2006-01-02 15:04")
 }
 
 func ago(t time.Time) string {
 	if t.IsZero() {
-		return "—"
+		return "-"
 	}
 	d := time.Since(t)
 	switch {
@@ -121,7 +121,7 @@ func truncate(v string, n int) string {
 	if len(v) <= n {
 		return v
 	}
-	return v[:n] + "…"
+	return v[:n] + "..."
 }
 
 func expiryClass(t time.Time) string {

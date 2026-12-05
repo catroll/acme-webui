@@ -9,7 +9,7 @@
       <div class="card-body">
         <p class="small text-body-secondary">
           acme.sh renewals can run from the host crontab, from this panel, or both. Two runs are harmless for
-          acme.sh (the second one reports “not due”), but pick one owner so the history is unambiguous.
+          acme.sh (the second one reports "not due"), but pick one owner so the history is unambiguous.
         </p>
         {{if .HostCron}}
         <div class="alert alert-warning py-2 small">
@@ -43,7 +43,7 @@
         </form>
         <hr>
         <div class="small text-body-secondary">
-          <div>next in-app run: {{if .Next.IsZero}}— (disabled){{else}}{{at .Next}}{{end}}</div>
+          <div>next in-app run: {{if .Next.IsZero}}&mdash; (disabled){{else}}{{at .Next}}{{end}}</div>
           <div>last in-app run: {{if .Last}}{{.Last}}{{else}}never{{end}}</div>
         </div>
       </div>
@@ -54,15 +54,15 @@
       <div class="card-body small">
         <p class="mb-2">
           This panel has no login of its own: it listens on <code>{{.Listen}}</code> and trusts the reverse proxy
-          to authenticate. Keep it that way — never expose the port directly.
+          to authenticate. Keep it that way &mdash; never expose the port directly.
         </p>
         <table class="table table-sm mb-0">
           <tbody>
             <tr><th>listen</th><td><code>{{.Listen}}</code></td></tr>
             <tr><th>identity header</th><td><code>{{if .IdentityHeader}}{{.IdentityHeader}}{{else}}(none){{end}}</code></td></tr>
             <tr><th>require identity</th><td>
-              {{if .RequireIdentity}}<span class="badge text-bg-success">yes — fails closed</span>
-              {{else}}<span class="badge text-bg-warning">no — enable it in production</span>{{end}}
+              {{if .RequireIdentity}}<span class="badge text-bg-success">yes &mdash; fails closed</span>
+              {{else}}<span class="badge text-bg-warning">no &mdash; enable it in production</span>{{end}}
             </td></tr>
             <tr><th>allowed origins</th><td>
               {{range .AllowedOrigins}}<span class="badge text-bg-light border font-monospace">{{.}}</span> {{else}}<span class="text-body-secondary">same-host only</span>{{end}}

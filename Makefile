@@ -1,4 +1,4 @@
-# acme-webui — build, test and install helpers.
+# acme-webui - build, test and install helpers.
 #
 # Every Go target sources scripts/goenv.sh first: the default module proxy is
 # unreachable from this host and the script points Go at one that works.
@@ -50,8 +50,17 @@ fmt-check: ## Fail when a Go file is not gofmt-ed
 vet: ## Run go vet
 	source scripts/goenv.sh && $(GO) vet ./...
 
+.PHONY: ascii-check
+ascii-check: ## Fail when a first-party file contains non-ASCII characters
+	@bad=$$(git ls-files -z | grep -zvE '^(web/static/vendor/|licenses/)' | xargs -0 grep -lP '[^\x00-\x7F]' 2>/dev/null || true); \
+	if [ -n "$$bad" ]; then \
+		echo "non-ASCII content in first-party files (vendor assets and third-party license texts are exempt):"; \
+		echo "$$bad"; \
+		exit 1; \
+	fi
+
 .PHONY: check
-check: fmt-check vet test ## Format check, vet and tests
+check: fmt-check ascii-check vet test ## Format check, ASCII check, vet and tests
 
 .PHONY: install
 install: ## Build and install the user systemd service (needs no root)

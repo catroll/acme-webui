@@ -15,13 +15,13 @@ copying it, and keeps the history acme.sh does not.
 |---|---|
 | Certificates | List with expiry and next renewal, per-certificate detail (SANs, issuer, files, acme.sh config), issue through any `dnsapi` provider, renew, force-renew, remove, download the certificate/key |
 | Jobs | Every acme.sh invocation recorded with trigger, actor, exit code, summary and full log; manual renewal runs one job per certificate; failed or interrupted jobs are visible instead of silent |
-| Rotation push | ntfy message on a successful issue/renewal and on failure; optional “skipped, not due” messages; a history of every push, including ones that were disabled or failed |
+| Rotation push | ntfy message on a successful issue/renewal and on failure; optional "skipped, not due" messages; a history of every push, including ones that were disabled or failed |
 | DNS API | Credentials for the acme.sh DNS providers, stored in 0600 files, passed as environment variables, masked in the UI; import rows that already live in acme.sh's `account.conf` |
 | Logs | The acme.sh log with tail/filter/download and rotation, plus one log per job with credentials redacted |
 
 A certificate that acme.sh renews from its own cron appears in the certificate
 list and the acme.sh log; a renewal the panel starts also appears in Jobs. The
-panel can also own the schedule itself, but it never edits the host crontab —
+panel can also own the schedule itself, but it never edits the host crontab -
 you pick one owner and the UI tells you which one is active.
 
 ## Tech stack
@@ -56,7 +56,7 @@ scripts/install-caddy-snippet.sh install      # validates, backs up, reloads Cad
 
 ## Documentation
 
-- [Operations](docs/operations.md) — configuration reference, install and
+- [Operations](docs/operations.md) - configuration reference, install and
   exposure, security and cost review, verification, troubleshooting.
 - acme.sh itself: <https://github.com/acmesh-official/acme.sh/wiki>
 
@@ -72,4 +72,6 @@ address. Details, residual risk and the cost review are in
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+Apache License 2.0, see [LICENSE](LICENSE). The binary bundles third-party Go
+modules and the Bootstrap assets; their notices and full license texts are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
