@@ -132,6 +132,49 @@ func TestRotateLog(t *testing.T) {
 	}
 }
 
+func TestDNSHooksOptionsAlt(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "dnsapi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/usr/bin/bash
+dns_cf_info='CloudFlare
+Site: CloudFlare.com
+Options:
+ CF_Key API Key
+ CF_Email Your account email
+OptionsAlt:
+ CF_Token API Token
+ CF_Account_ID Account ID
+'
+`
+	if err := os.WriteFile(filepath.Join(home, "dnsapi", "dns_cf.sh"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := NewClient(home, "", "", time.Minute).DNSHooks()
+	if err != nil || len(hooks) != 1 {
+		t.Fatalf("hooks = %+v (%v)", hooks, err)
+	}
+	names := make([]string, 0, len(hooks[0].Options))
+	for _, opt := range hooks[0].Options {
+		names = append(names, opt.Name)
+	}
+	want := []string{"CF_Key", "CF_Email", "CF_Token", "CF_Account_ID"}
+	if len(names) != len(want) {
+		t.Fatalf("options = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Errorf("options = %v, want %v", names, want)
+		}
+	}
+	for _, name := range names {
+		if strings.Contains(name, ":") {
+			t.Errorf("marker leaked into options: %q", name)
+		}
+	}
+}
+
 func TestDNSHooks(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, "dnsapi"), 0o755); err != nil {

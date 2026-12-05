@@ -331,6 +331,9 @@ make check        # gofmt, ASCII check, go vet, go test ./...
 | Renewal says `skipped` forever | that is acme.sh's "not due" answer; check `Le_NextRenewTime` on the certificate page |
 | No push arrives | Notifications page history: `disabled` means the switch or topic is empty, `failed` carries the ntfy response |
 | Logs page says file not found | `scripts/enable-acme-log.sh enable` (or run the installer again) |
+| DNS test: `could not create` and no provider message | the job log now ends with the provider's last response; a policy or permission error is visible there |
+| Ali: `InvalidAccessKeyId.AccessPolicyDenied` | the key is valid but its RAM policy denies Alidns: check `AliyunDNSFullAccess`, a source-IP condition (the public IP of a home line changes), or a disabled RAM user; the same applies to `acme.sh` itself |
+| CF: "You didn't specify a Cloudflare api key and email" | `dns_cf` needs either `CF_Token` (+ `CF_Account_ID`) or `CF_Key` + `CF_Email`; a token pasted into `CF_Key` is ignored |
 | Service restarts in a loop | `journalctl --user -u acme-webui` (user) or `journalctl -u acme-webui` (root) |
 | Unit fails with `226/NAMESPACE` | a `ReadWritePaths` path is missing; re-run the installer |
 

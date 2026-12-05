@@ -545,7 +545,8 @@ func parseInfo(name, block string) DNSHook {
 			// Extra info line in acme.sh's info block; not a credential.
 		case strings.HasPrefix(line, "Docs:"):
 			hook.Docs = strings.TrimSpace(strings.TrimPrefix(line, "Docs:"))
-		case strings.HasPrefix(line, "Options:"):
+		case strings.HasPrefix(line, "Options:"), strings.HasPrefix(line, "OptionsAlt:"):
+			// Both the primary and the alternative credential set of a hook.
 		default:
 			fields := strings.SplitN(line, " ", 2)
 			opt := DNSOption{Name: fields[0]}
@@ -640,6 +641,16 @@ if [ ! -f "$hook_file" ]; then
   exit 2
 fi
 . "$hook_file" >/dev/null 2>&1
+# Surface the provider's own error when a hook swallows it (acme.sh's
+# "get root" loop reports failures only through _debug2). Only response
+# bodies are captured - never request headers.
+_provider_response="$(mktemp)"
+_debug2() {
+  if [ "$1" = "response" ] && [ -n "${2:-}" ]; then
+    printf '%s\n' "$2" | cut -c1-1000 >>"$_provider_response"
+  fi
+  return 0
+}
 add="${hook}_add"
 rm="${hook}_rm"
 if ! type "$add" >/dev/null 2>&1; then
@@ -652,8 +663,13 @@ if ! type "$rm" >/dev/null 2>&1; then
 fi
 if ! "$add" "$record" "$token"; then
   echo "FAILED: $hook could not create $record"
+  if [ -s "$_provider_response" ]; then
+    echo "provider response (last): $(tail -n 1 "$_provider_response")"
+  fi
+  rm -f "$_provider_response"
   exit 3
 fi
+rm -f "$_provider_response"
 echo "created TXT record $record"
 ok=0
 end=$(( $(date +%s) + wait_seconds ))

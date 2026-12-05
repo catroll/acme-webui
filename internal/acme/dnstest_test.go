@@ -54,7 +54,11 @@ dns_test_rm() { echo "remove $1"; touch "$MARKER.rm"; return 0; }
 
 func TestTestDNSHookAddFails(t *testing.T) {
 	home := dnsTestHome(t, "0", `#!/usr/bin/env bash
-dns_test_add() { echo "dns_test: InvalidAccessKeyId.NotFound"; return 1; }
+dns_test_add() {
+  echo "dns_test: InvalidAccessKeyId.NotFound"
+  _debug2 response '{"Code":"InvalidAccessKeyId.NotFound","Message":"Specified access key is not found."}'
+  return 1
+}
 dns_test_rm() { echo "remove should not run"; return 0; }
 `)
 	c := NewClient(home, filepath.Join(home, "acme.sh"), "", 10*time.Second)
@@ -64,6 +68,10 @@ dns_test_rm() { echo "remove should not run"; return 0; }
 	}
 	if !strings.Contains(res.Output, "could not create") || !strings.Contains(res.Output, "InvalidAccessKeyId") {
 		t.Errorf("output = %s", res.Output)
+	}
+	if !strings.Contains(res.Output, "provider response (last):") ||
+		!strings.Contains(res.Output, "Specified access key is not found") {
+		t.Errorf("provider response not surfaced: %s", res.Output)
 	}
 }
 
