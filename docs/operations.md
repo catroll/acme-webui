@@ -213,7 +213,10 @@ credential value is replaced by `***` before the log is written.
   private-key download. Loopback plus proxy auth is the boundary;
   `require_identity_header` proves a header arrived, not that the proxy sent it.
 - **One authorization level.** Every authenticated proxy user can issue and
-  remove certificates. Proxy groups are not consulted.
+  remove certificates. Proxy groups are not consulted. **Decision
+  (2026-12-05):** the panel is for one operator on a trusted host; tinyauth
+  groups stay out of the panel and the force-renew button stays as is. Revisit
+  only if a second operator appears.
 - **No per-user quota.** The worker serializes runs and refuses a second
   operation on the same certificate, but a logged-in user can still repeatedly
   force-renew and consume Let's Encrypt rate limits (5 duplicate certs/week, 5
@@ -230,11 +233,18 @@ credential value is replaced by `***` before the log is written.
   volume; the real budget is DNS/Let's Encrypt rate limits above.
 - ntfy: one request per event (issue success, renewal success, failure; plus
   skipped when enabled) - a handful per month at the current 15 certificates.
-- Disk: one JSON file and one small log per job, a JSONL notification log and
-  the acme.sh log (rotated at 5 MiB, three copies). No automatic job-history
-  pruning; at ~15 certificates/day the history stays in the single-digit MB
-  range for years. If it ever matters, delete files under `state/jobs/` and
-  `state/logs/` older than a year while the service is stopped.
+- Disk: one JSON file (about 500 bytes) and one log (a few KB) per job, a JSONL
+  notification log and the acme.sh log (rotated at 5 MiB, three copies). At 15
+  certificates/day that is ~5,500 jobs and ~50 MB per year, so no automatic
+  pruning was added. To prune a year of history (stop the service first, since
+  the job index lives in memory):
+
+  ```sh
+  systemctl --user stop acme-webui
+  find ~/.local/state/acme-webui/jobs -name '*.json' -mtime +365 -delete
+  find ~/.local/state/acme-webui/logs -name '*.log' -mtime +365 -delete
+  systemctl --user start acme-webui
+  ```
 - Memory: both units cap at 512 MiB; steady state is a few MB.
 
 ## 8. Verification
