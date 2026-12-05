@@ -38,6 +38,7 @@ type Job struct {
 	Trigger    string     `json:"trigger"` // manual | schedule
 	Actor      string     `json:"actor"`
 	Domain     string     `json:"domain"`
+	Hook       string     `json:"hook,omitempty"`
 	ECC        bool       `json:"ecc"`
 	Force      bool       `json:"force"`
 	Status     string     `json:"status"`

@@ -52,8 +52,9 @@ func (n *Notifier) Ntfy() (notify.Ntfy, bool) {
 
 // JobFinished sends the message for a terminal job state.
 func (n *Notifier) JobFinished(ctx context.Context, job history.Job, cert *acme.Cert) {
-	// Removing a certificate from acme.sh is not a rotation; nothing to push.
-	if job.Kind == KindRemove {
+	// Neither removing a certificate nor testing DNS credentials is a
+	// rotation; nothing to push.
+	if job.Kind == KindRemove || job.Kind == KindDNSTest {
 		return
 	}
 	event := ""

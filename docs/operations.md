@@ -165,6 +165,17 @@ acme.sh setup is visible instead of silently absent from the panel. A provider
 whose credentials exist in neither place still appears in the issue form;
 acme.sh will fail the challenge and the job log says why.
 
+**Testing a provider.** Every managed provider has a Test page. It writes a
+temporary TXT record at `_acme-challenge.<domain>` with the stored credentials,
+polls DNS-over-HTTPS until the value resolves (the same check acme.sh runs
+before issuing), then removes the record. It sends no ACME traffic, so no Let's
+Encrypt rate limit is involved; the only side effect is a short-lived TXT record
+in the zone you name. Choose a domain in a zone the credentials manage - the
+certificates already using the provider are suggested. If the process is
+interrupted between writing and removing, an `acme-webui-<random>` TXT record
+can be left behind and deleted by hand. The job log carries the provider's own
+error when the test fails.
+
 **Logs.** The acme.sh log page supports tail (100-5000 lines), case-insensitive
 filter, download, and rotation to `.1/.2/.3`. Only files named like the live log
 are downloadable from that directory. Job logs are redacted: every stored
@@ -212,6 +223,9 @@ credential value is replaced by `***` before the log is written.
   directory.
 - **Audit:** one JSON request log line per request (method, path, status,
   duration, IP, actor), plus the job and notification records.
+- **DNS test:** the hook script is fixed and shipped with the panel; the domain
+  is validated as a DNS name and passed as an argument (no shell interpolation),
+  the credentials arrive through the environment, and the TXT value is random.
 - **Crash safety:** job files are written atomically; stale jobs are closed on
   restart.
 
@@ -242,6 +256,8 @@ credential value is replaced by `***` before the log is written.
   volume; the real budget is DNS/Let's Encrypt rate limits above.
 - ntfy: one request per event (issue success, renewal success, failure; plus
   skipped when enabled) - a handful per month at the current 15 certificates.
+- A DNS test is two provider API writes (add, remove) plus DNS-over-HTTPS
+  lookups; no ACME traffic, no Let's Encrypt rate limit.
 - Disk: one JSON file (about 500 bytes) and one log (a few KB) per job, a JSONL
   notification log and the acme.sh log (rotated at 5 MiB, three copies). At 15
   certificates/day that is ~5,500 jobs and ~50 MB per year, so no automatic
@@ -279,6 +295,10 @@ make check        # gofmt, ASCII check, go vet, go test ./...
   applied, no horizontal overflow at 1440 px, the provider filter narrows 169
   options, a cancelled confirm prevents submission, a queued job page polls its
   status endpoint, and there are no console errors.
+- The DNS test harness is covered by unit tests against a stub acme.sh (success,
+  provider error, record never visible, missing hook) and through the web UI
+  (test page, job, log, no push); it was not run against a real DNS provider
+  during the build, because that writes to a live zone.
 - CSRF protection was checked live through loopback: a POST without the token
   returned 403, the same POST with the token and no `Origin` header (the Safari
   case) returned 303 and wrote the provider, and the delete with the token

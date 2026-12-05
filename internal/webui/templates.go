@@ -13,7 +13,7 @@ import (
 
 var pageNames = []string{
 	"dashboard", "certs", "cert_detail", "jobs", "job_detail",
-	"dns", "notify", "logs", "settings", "error",
+	"dns", "dns_test", "notify", "logs", "settings", "error",
 }
 
 func (s *Server) parseTemplates(root fs.FS) error {
@@ -184,6 +184,8 @@ func jobKindLabel(kind string) string {
 		return "issue"
 	case "remove":
 		return "remove"
+	case "dns-test":
+		return "dns test"
 	}
 	return kind
 }

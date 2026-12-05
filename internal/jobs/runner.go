@@ -6,6 +6,8 @@ package jobs
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +28,7 @@ const (
 	KindRenewAll  = "renew-all"
 	KindIssue     = "issue"
 	KindRemove    = "remove"
+	KindDNSTest   = "dns-test"
 )
 
 // Trigger values.
@@ -40,6 +43,7 @@ type Request struct {
 	Trigger string
 	Actor   string
 	Domain  string
+	Hook    string
 	ECC     bool
 	Force   bool
 	Issue   *acme.IssueRequest
@@ -47,6 +51,7 @@ type Request struct {
 
 type task struct {
 	job   history.Job
+	hook  string
 	issue *acme.IssueRequest
 }
 
@@ -115,6 +120,9 @@ func (r *Runner) Submit(ctx context.Context, req Request) (history.Job, error) {
 	if kind == KindIssue && (req.Issue == nil || req.Issue.Domain == "") {
 		return history.Job{}, errors.New("issue needs a request")
 	}
+	if kind == KindDNSTest && (req.Domain == "" || req.Hook == "") {
+		return history.Job{}, errors.New("dns-test needs a domain and a hook")
+	}
 	domain := req.Domain
 	if kind == KindIssue {
 		domain = req.Issue.Domain
@@ -125,13 +133,13 @@ func (r *Runner) Submit(ctx context.Context, req Request) (history.Job, error) {
 	}
 	job, err := r.hist.Create(history.Job{
 		Kind: kind, Trigger: trigger, Actor: req.Actor, Domain: domain,
-		ECC: req.ECC, Force: req.Force,
+		Hook: req.Hook, ECC: req.ECC, Force: req.Force,
 	})
 	if err != nil {
 		return job, err
 	}
 	select {
-	case r.queue <- task{job: job, issue: req.Issue}:
+	case r.queue <- task{job: job, hook: req.Hook, issue: req.Issue}:
 	default:
 		_, _ = r.hist.Finish(job.ID, history.StatusFailed, -1, "queue is full")
 		return job, errors.New("job queue is full, retry later")
@@ -189,6 +197,13 @@ func (r *Runner) execute(t task) {
 		result = r.client.Renew(ctx, job.Domain, job.ECC, job.Force, env)
 	case KindRemove:
 		result = r.client.Remove(ctx, job.Domain, job.ECC)
+	case KindDNSTest:
+		provider, ok := r.cfg.Current().DNSProviderByHook(t.hook)
+		if !ok {
+			result = acme.Result{Err: fmt.Errorf("provider %s is not configured", t.hook), ExitCode: -1}
+			break
+		}
+		result = r.client.TestDNSHook(ctx, t.hook, job.Domain, newTXTValue(), provider.CredentialEnv(), 120*time.Second)
 	default:
 		result = acme.Result{Err: fmt.Errorf("unknown job kind %q", job.Kind), ExitCode: -1}
 	}
@@ -259,6 +274,16 @@ func (r *Runner) secretValues() []string {
 	return out
 }
 
+// newTXTValue is the TXT value the DNS test writes: random, so a leftover
+// record is obviously a test artifact and cannot collide with a challenge.
+func newTXTValue() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "acme-webui-dns-test"
+	}
+	return "acme-webui-" + hex.EncodeToString(buf)
+}
+
 func redactSecrets(s string, values []string) string {
 	for _, v := range values {
 		if len(v) >= 4 {
@@ -280,6 +305,9 @@ func (r *Runner) summarize(ctx context.Context, job history.Job, status string, 
 			return "removed from acme.sh (files kept on disk)", nil
 		}
 		return "remove failed", nil
+	}
+	if job.Kind == KindDNSTest && status == history.StatusSuccess {
+		return "credentials work: TXT record for " + job.Domain + " written, resolved and removed", nil
 	}
 	switch {
 	case status == history.StatusSkipped:

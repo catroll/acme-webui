@@ -18,7 +18,8 @@ there and keeps its own configuration in a single YAML file - no database.
 - **Rotation push** - ntfy message when a certificate is issued, renewed or
   fails, optional "skipped" messages, and a history of every push.
 - **DNS API** - credentials for the acme.sh DNS providers, kept in the 0600
-  configuration file, masked in the UI, importable from `account.conf`.
+  configuration file, masked in the UI, importable from `account.conf`, and
+  testable: write a temporary TXT record, wait until it resolves, remove it.
 - **Logs** - the acme.sh log with tail, filter, download and rotation, plus one
   redacted log per job.
 

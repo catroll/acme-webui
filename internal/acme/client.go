@@ -619,6 +619,101 @@ func (c *Client) AccountConfValues(names []string) map[string]string {
 	return out
 }
 
+// --- DNS provider test -----------------------------------------------------
+
+// dnsTestScript writes one TXT record through a dnsapi hook, waits for it to be
+// visible through DNS-over-HTTPS (the same check acme.sh uses before issuing),
+// and removes it again. It sources acme.sh for its helper functions; the
+// credentials arrive in the environment from the caller.
+const dnsTestScript = `home=$1; hook=$2; domain=$3; token=$4; wait_seconds=${5:-120}
+record="_acme-challenge.$domain"
+export _SCRIPT_HOME="$home"
+export LE_WORKING_DIR="$home"
+saved=("$@")
+set --
+. "$home/acme.sh" >/dev/null 2>&1
+set -- "${saved[@]}"
+_initpath >/dev/null 2>&1
+hook_file="$home/dnsapi/$hook.sh"
+if [ ! -f "$hook_file" ]; then
+  echo "FAILED: hook script not found: $hook_file"
+  exit 2
+fi
+. "$hook_file" >/dev/null 2>&1
+add="${hook}_add"
+rm="${hook}_rm"
+if ! type "$add" >/dev/null 2>&1; then
+  echo "FAILED: $hook does not define $add"
+  exit 2
+fi
+if ! type "$rm" >/dev/null 2>&1; then
+  echo "FAILED: $hook does not define $rm"
+  exit 2
+fi
+if ! "$add" "$record" "$token"; then
+  echo "FAILED: $hook could not create $record"
+  exit 3
+fi
+echo "created TXT record $record"
+ok=0
+end=$(( $(date +%s) + wait_seconds ))
+while [ "$(date +%s)" -lt "$end" ]; do
+  if __check_txt "$record" "$record" "$token" >/dev/null 2>&1; then
+    ok=1
+    break
+  fi
+  echo "waiting for $record to resolve over DNS-over-HTTPS..."
+  sleep 5
+done
+"$rm" "$record" "$token" >/dev/null 2>&1
+if [ "$ok" -eq 1 ]; then
+  echo "verified $record and removed it"
+  exit 0
+fi
+echo "FAILED: $record did not become visible within ${wait_seconds}s (removal attempted)"
+exit 4
+`
+
+// TestDNSHook checks one provider's credentials by creating a TXT record,
+// waiting until it resolves publicly, and deleting it. It never talks to the
+// ACME server.
+func (c *Client) TestDNSHook(ctx context.Context, hook, domain, token string, extraEnv []string, wait time.Duration) Result {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	r := Result{}
+	start := time.Now()
+	defer func() { r.Duration = time.Since(start) }()
+
+	runCtx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+
+	args := []string{"-c", dnsTestScript, "dns-test", c.Home, hook, domain, token, strconv.Itoa(int(wait.Seconds()))}
+	cmd := exec.CommandContext(runCtx, "bash", args...)
+	cmd.Env = append(os.Environ(), c.Env...)
+	cmd.Env = append(cmd.Env, extraEnv...)
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "LANG=C")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	cmd.WaitDelay = 5 * time.Second
+
+	r.Args = []string{"dns-test", c.Home, hook, domain}
+	err := cmd.Run()
+	r.Output = out.String()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			r.ExitCode = exitErr.ExitCode()
+		} else {
+			r.ExitCode = -1
+			r.Err = err
+			r.Output += "\n" + err.Error()
+		}
+	}
+	return r
+}
+
 // --- Log file --------------------------------------------------------------
 
 // TailLog returns the last lines of a text file, optionally filtered by a

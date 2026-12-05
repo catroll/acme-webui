@@ -126,6 +126,12 @@ func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 		}
 	}
 	writeFile(t, filepath.Join(root, "fake-acme.sh"), fakeACME, 0o755)
+	// The DNS test harness sources <home>/acme.sh for its helpers.
+	writeFile(t, filepath.Join(home, "acme.sh"), `#!/usr/bin/env bash
+# stand-in for acme.sh when sourced by the DNS test harness
+_initpath() { return 0; }
+__check_txt() { return 0; }
+`, 0o755)
 	writeFile(t, filepath.Join(home, "dnsapi", "dns_ali.sh"), `#!/usr/bin/bash
 dns_ali_info='AlibabaCloud.com
 Domains: Aliyun.com
@@ -135,6 +141,8 @@ Options:
  Ali_Key API Key
  Ali_Secret API Secret
 '
+dns_ali_add() { echo "fake add $1"; return 0; }
+dns_ali_rm() { echo "fake remove $1"; return 0; }
 `, 0o644)
 	writeFile(t, filepath.Join(home, "dnsapi", "dns_debug.sh"), `#!/usr/bin/bash
 dns_debug_info='Debug provider
