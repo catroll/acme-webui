@@ -1,16 +1,24 @@
 # acme-webui configuration.
 #
-# Precedence, low to high: built-in defaults < this file < environment
-# variables < CLI flags. Unknown keys fail at startup, so a typo is an error
-# instead of a silently ignored setting. Copy this file to acme-webui.yaml and
-# edit it; the shipped defaults are the values shown below.
+# This is the only configuration file: there is no database. The panel writes
+# back to this file when you change the schedule, the push settings or the DNS
+# credentials in the UI, keeping your comments, so mode 0600 matters (the file
+# can contain DNS API keys and an ntfy token).
+#
+# Default location, chosen by scripts/install.sh and the binary itself:
+#   normal user:  ~/.config/acme-webui/config.yaml
+#   root:         /etc/acme-webui/config.yaml
+#
+# Precedence: built-in defaults < this file < environment variables < CLI flags.
+# Unknown keys fail at startup.
 
-# Loopback only: authentication happens at the reverse proxy. If you change
-# this to a public address, put something in front of it.
+# Loopback only: authentication happens at the reverse proxy.
 listen: 127.0.0.1:8796
 
-# SQLite database, job logs and credential files live here (created 0700).
-data_dir: .data
+# Job history and per-job logs. Empty means:
+#   normal user:  ~/.local/state/acme-webui
+#   root:         /var/lib/acme-webui
+state_dir: ""
 
 acme:
   # The acme.sh installation this panel drives. Certificates and their
@@ -18,16 +26,15 @@ acme:
   home: ~/.acme.sh
   # Empty means <home>/acme.sh.
   command: ""
-  # Passed to every invocation with --log. The same file is shown in the Logs
-  # page and is what makes cron-driven renewals visible.
+  # Passed to every mutating invocation with --log. The same file is shown in
+  # the Logs page and is what makes cron-driven renewals visible.
   log_file: ~/.acme.sh/acme.sh.log
   # One acme.sh invocation may not run longer than this.
   timeout: 10m
   # Used when the issue form leaves the field empty.
   default_ca: letsencrypt
   default_key_length: ec-256
-  # Rotate the acme.sh log when it exceeds this size; three copies are kept
-  # (.1 .2 .3). acme.sh appends per write, so renaming is safe.
+  # Rotate the acme.sh log when it exceeds this size; three copies are kept.
   max_log_bytes: 5242880
   rotate_log: true
 
@@ -47,22 +54,34 @@ auth:
   # misconfiguration then returns 403 instead of an open panel.
   require_identity_header: true
   # Browser origins allowed to submit forms (CSRF defence). Add the public URL
-  # the proxy serves. Same-host origins are always accepted.
-  allowed_origins:
-    - https://acme.eqr.hosts.d3v.cn
+  # the proxy serves, for example https://acme.example.com
+  allowed_origins: []
 
 notify:
-  # Only "ntfy" is implemented; leave empty to disable push.
+  # The only implemented provider. Empty disables push.
   provider: ntfy
+  # The UI switch; also enables push when a topic is set.
+  enabled: false
   ntfy:
     base_url: https://ntfy.sh
-    # The credential may also come from the Notifications page, which stores it
-    # in data_dir/secrets/ntfy.env (0600). A token from the environment wins.
     topic: ""
+    # Access token for a protected topic. Stored here in the 0600 config file;
+    # the UI leaves an existing token alone when the field is blank.
     token: ""
     priority: default
     # Push "skipped, not due" results too. Off: a daily message is noise.
     on_skipped: false
+
+# Credentials for the acme.sh DNS providers, edited on the DNS API page and
+# passed to acme.sh as environment variables. Example:
+#
+# dns_providers:
+#   - hook: dns_ali
+#     note: primary account
+#     credentials:
+#       Ali_Key: "..."
+#       Ali_Secret: "..."
+dns_providers: []
 
 log:
   # debug | info | warn | error
@@ -71,7 +90,7 @@ log:
   format: json
 
 # Environment variables (override the file):
-#   ACME_WEBUI_CONFIG, ACME_WEBUI_LISTEN, ACME_WEBUI_DATA_DIR,
+#   ACME_WEBUI_CONFIG, ACME_WEBUI_LISTEN, ACME_WEBUI_STATE_DIR,
 #   ACME_WEBUI_ACME_HOME, ACME_WEBUI_ACME_LOG, ACME_WEBUI_NTFY_URL,
 #   ACME_WEBUI_NTFY_TOPIC, ACME_WEBUI_NTFY_TOKEN, ACME_WEBUI_LOG_LEVEL,
 #   ACME_WEBUI_SCHEDULE_ENABLED

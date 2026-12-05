@@ -19,7 +19,7 @@
           <div>
             <label class="form-label" for="base_url">ntfy server</label>
             <input class="form-control font-monospace" id="base_url" name="base_url" value="{{.BaseURL}}" placeholder="https://ntfy.sh" spellcheck="false">
-            <div class="form-text">Self-hosted ntfy works too; use the base URL without a topic.</div>
+            <div class="form-text">Self-hosted ntfy works too; use the base URL without a topic. Saved in <code>{{.ConfigPath}}</code> (mode 0600), together with the token below.</div>
           </div>
           <div>
             <label class="form-label" for="topic">Topic</label>

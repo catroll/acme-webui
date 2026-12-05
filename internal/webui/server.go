@@ -16,26 +16,21 @@ import (
 	"net/url"
 	"os"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"time"
 
 	"acme-webui/internal/acme"
 	"acme-webui/internal/config"
+	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
 	"acme-webui/internal/scheduler"
-	"acme-webui/internal/secrets"
-	"acme-webui/internal/settings"
-	"acme-webui/internal/store"
 )
 
 // Server holds the handler dependencies.
 type Server struct {
-	cfg      *config.Config
-	store    *store.Store
+	cfg      *config.Manager
+	hist     *history.Store
 	client   *acme.Client
-	secrets  *secrets.Store
-	settings *settings.Service
 	runner   *jobs.Runner
 	notifier *jobs.Notifier
 	sched    *scheduler.Scheduler
@@ -51,8 +46,8 @@ type Server struct {
 }
 
 // New builds the server. webRoot is the embedded "web" directory.
-func New(cfg *config.Config, st *store.Store, client *acme.Client, sec *secrets.Store,
-	set *settings.Service, runner *jobs.Runner, notifier *jobs.Notifier, sched *scheduler.Scheduler,
+func New(cfg *config.Manager, hist *history.Store, client *acme.Client,
+	runner *jobs.Runner, notifier *jobs.Notifier, sched *scheduler.Scheduler,
 	webRoot fs.FS, version string, logger *slog.Logger) (*Server, error) {
 
 	sub, err := fs.Sub(webRoot, "web")
@@ -64,15 +59,11 @@ func New(cfg *config.Config, st *store.Store, client *acme.Client, sec *secrets.
 		return nil, err
 	}
 	s := &Server{
-		cfg: cfg, store: st, client: client, secrets: sec, settings: set,
+		cfg: cfg, hist: hist, client: client,
 		runner: runner, notifier: notifier, sched: sched, logger: logger,
 		version: version, started: time.Now(),
 		static: staticFS, assets: http.FileServer(http.FS(staticFS)),
-		allowed:    map[string]bool{},
 		hostCronFn: scheduler.HostCronEntries,
-	}
-	for _, o := range cfg.Auth.AllowedOrigins {
-		s.allowed[normalizeOrigin(o)] = true
 	}
 	if err := s.parseTemplates(sub); err != nil {
 		return nil, err
@@ -118,7 +109,6 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /settings", s.settingsPage)
 	mux.HandleFunc("POST /settings", s.settingsSave)
-	mux.HandleFunc("POST /settings/reset", s.settingsReset)
 
 	var h http.Handler = mux
 	h = s.securityHeaders(h)
@@ -168,7 +158,7 @@ func (s *Server) requireIdentity(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.cfg.Auth.RequireIdentity() && s.identity(r) == "" {
+		if s.cfg.Current().Auth.RequireIdentity() && s.identity(r) == "" {
 			s.logger.Warn("rejected request without identity header", "path", r.URL.Path, "ip", clientIP(r))
 			http.Error(w, "forbidden: no authenticated identity (is the reverse proxy configured?)", http.StatusForbidden)
 			return
@@ -206,8 +196,10 @@ func (s *Server) sameOrigin(next http.Handler) http.Handler {
 }
 
 func (s *Server) originAllowed(origin string, r *http.Request) bool {
-	if s.allowed[origin] {
-		return true
+	for _, o := range s.cfg.Current().Auth.AllowedOrigins {
+		if normalizeOrigin(o) == origin {
+			return true
+		}
 	}
 	host := normalizeOrigin(r.Host)
 	if host == "" {
@@ -232,7 +224,7 @@ func normalizeOrigin(v string) string {
 }
 
 func (s *Server) identity(r *http.Request) string {
-	header := s.cfg.Auth.IdentityHeader
+	header := s.cfg.Current().Auth.IdentityHeader
 	if header == "" {
 		return ""
 	}
@@ -328,7 +320,8 @@ const flashCookie = "acme_webui_flash"
 func (s *Server) base(r *http.Request, title, page string) basePage {
 	b := basePage{
 		Title: title, Page: page, Identity: s.identity(r),
-		Version: s.version, Now: time.Now(), Listen: s.cfg.Listen, AcmeHome: s.cfg.ACME.Home,
+		Version: s.version, Now: time.Now(),
+		Listen: s.cfg.Current().Listen, AcmeHome: s.cfg.Current().ACME.Home,
 	}
 	if s.sched != nil {
 		b.Schedule = s.sched.Status()
@@ -413,24 +406,30 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	}
 	var checks []check
 	ok := true
+	current := s.cfg.Current()
 
-	if info, err := os.Stat(s.cfg.ACME.CommandPath()); err != nil || info.IsDir() {
+	if info, err := os.Stat(current.ACME.CommandPath()); err != nil || info.IsDir() {
 		checks = append(checks, check{Name: "acme.sh", OK: false, Error: fmt.Sprint(err)})
 		ok = false
 	} else {
 		checks = append(checks, check{Name: "acme.sh", OK: true})
 	}
-	if _, err := os.Stat(s.cfg.ACME.Home); err != nil {
+	if _, err := os.Stat(current.ACME.Home); err != nil {
 		checks = append(checks, check{Name: "acme home", OK: false, Error: err.Error()})
 		ok = false
 	} else {
 		checks = append(checks, check{Name: "acme home", OK: true})
 	}
-	if err := s.store.Ping(r.Context()); err != nil {
-		checks = append(checks, check{Name: "database", OK: false, Error: err.Error()})
+	if info, err := os.Stat(current.StateDir); err != nil || !info.IsDir() {
+		checks = append(checks, check{Name: "state dir", OK: false, Error: fmt.Sprint(err)})
+		ok = false
+	} else if probe, err := os.CreateTemp(current.StateDir, ".health-*"); err != nil {
+		checks = append(checks, check{Name: "state dir", OK: false, Error: err.Error()})
 		ok = false
 	} else {
-		checks = append(checks, check{Name: "database", OK: true})
+		probe.Close()
+		os.Remove(probe.Name())
+		checks = append(checks, check{Name: "state dir", OK: true})
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -469,8 +468,8 @@ func statusOf(err error) int {
 func stackTrace() string { return string(debug.Stack()) }
 
 func parseID(raw string) (int64, error) {
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
+	id, err := history.ParseID(raw)
+	if err != nil {
 		return 0, newBadRequest("invalid id")
 	}
 	return id, nil

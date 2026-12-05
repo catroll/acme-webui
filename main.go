@@ -4,6 +4,13 @@
 // messages when a certificate is rotated, stores DNS API credentials and shows
 // the acme.sh log. The HTTP layer is the standard library; the panel listens on
 // loopback and expects authentication to happen at the reverse proxy.
+//
+// There is no database. The single configuration file is the only persistent
+// configuration; job history lives as files under the state directory. The
+// default paths depend on the caller (see package config): a normal user gets
+// ~/.config/acme-webui/config.yaml and a systemd --user service, root gets
+// /etc/acme-webui/config.yaml and a system service. scripts/install.sh chooses
+// the right one.
 package main
 
 import (
@@ -16,17 +23,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"acme-webui/internal/acme"
 	"acme-webui/internal/config"
+	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
 	"acme-webui/internal/scheduler"
-	"acme-webui/internal/secrets"
-	"acme-webui/internal/settings"
-	"acme-webui/internal/store"
 	"acme-webui/internal/webui"
 )
 
@@ -42,9 +46,10 @@ func main() {
 
 func run() error {
 	var (
-		configPath = flag.String("config", "", "path to the YAML config file (default ./acme-webui.yaml)")
+		configPath = flag.String("config", "", "path to the YAML config file (default: per-user or /etc/acme-webui)")
 		listen     = flag.String("listen", "", "listen address, e.g. 127.0.0.1:8796")
 		showVer    = flag.Bool("version", false, "print the version and exit")
+		checkOnly  = flag.Bool("check", false, "validate the configuration and exit")
 	)
 	flag.Parse()
 
@@ -59,7 +64,11 @@ func run() error {
 	if path == "" {
 		path = os.Getenv("ACME_WEBUI_CONFIG")
 	}
-	cfg, err := config.Load(path)
+	explicit := path != ""
+	if path == "" {
+		path = config.DefaultPath()
+	}
+	cfg, err := config.LoadFile(path, explicit)
 	if err != nil {
 		return err
 	}
@@ -75,47 +84,52 @@ func run() error {
 	setupLogging(cfg.Log.Level, cfg.Log.Format)
 	logger := slog.Default()
 
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return fmt.Errorf("create data dir: %w", err)
+	if *checkOnly {
+		slog.Info("configuration is valid",
+			"path", path, "listen", cfg.Listen, "state_dir", cfg.StateDir,
+			"acme_home", cfg.ACME.Home, "schedule_enabled", cfg.Schedule.EnabledBool(),
+			"notify_enabled", cfg.Notify.NotifyEnabled(), "dns_providers", len(cfg.DNSProviders))
+		return nil
 	}
 
-	st, err := store.Open(filepath.Join(cfg.DataDir, "acme-webui.db"))
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return fmt.Errorf("create state dir: %w", err)
+	}
+	hist, err := history.Open(cfg.StateDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("open state dir %s: %w", cfg.StateDir, err)
 	}
-	defer st.Close()
-
 	timeout, err := cfg.Timeout()
 	if err != nil {
 		return err
 	}
-	sec := secrets.New(cfg.DataDir)
+
+	manager := config.NewManager(cfg, path, explicit, logger)
 	client := acme.NewClient(cfg.ACME.Home, cfg.ACME.CommandPath(), cfg.ACME.LogFile, timeout)
 	if _, err := os.Stat(client.Command); err != nil {
 		return fmt.Errorf("acme.sh not found at %s: %w", client.Command, err)
 	}
 
-	set := settings.New(&cfg, st, sec)
-	notifier := jobs.NewNotifier(st, set, logger)
-	runner, err := jobs.NewRunner(st, client, sec, set, notifier, filepath.Join(cfg.DataDir, "logs"), logger)
+	if n, err := hist.MarkStale("interrupted by a restart"); err != nil {
+		logger.Warn("cannot close stale jobs", "err", err)
+	} else if n > 0 {
+		logger.Warn("closed jobs left unfinished by the previous run", "count", n)
+	}
+
+	notifier := jobs.NewNotifier(hist, manager, logger)
+	runner, err := jobs.NewRunner(hist, client, manager, notifier, logger)
 	if err != nil {
 		return err
 	}
-	sched := scheduler.New(&cfg, set, runner, client, logger)
+	sched := scheduler.New(manager, runner, hist, client, logger)
 
-	web, err := webui.New(&cfg, st, client, sec, set, runner, notifier, sched, webAssets, version, logger)
+	web, err := webui.New(manager, hist, client, runner, notifier, sched, webAssets, version, logger)
 	if err != nil {
 		return err
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-
-	if n, err := st.MarkStaleJobsFailed(ctx, "interrupted by a restart"); err != nil {
-		logger.Warn("cannot close stale jobs", "err", err)
-	} else if n > 0 {
-		logger.Warn("closed jobs left unfinished by the previous run", "count", n)
-	}
 
 	runner.Start()
 	sched.Start()
@@ -128,7 +142,6 @@ func run() error {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       2 * time.Minute,
-		BaseContext:       func(net.Listener) context.Context { return context.Background() },
 	}
 
 	ln, err := net.Listen("tcp", cfg.Listen)
@@ -138,7 +151,7 @@ func run() error {
 
 	acmeVersion := client.Version(ctx)
 	logger.Info("acme-webui started",
-		"version", version, "listen", ln.Addr().String(), "data_dir", cfg.DataDir,
+		"version", version, "listen", ln.Addr().String(), "config", path, "state_dir", cfg.StateDir,
 		"acme_home", cfg.ACME.Home, "acme_version", acmeVersion,
 		"identity_header", cfg.Auth.IdentityHeader, "require_identity", cfg.Auth.RequireIdentity(),
 		"scheduler_enabled", cfg.Schedule.EnabledBool(), "log_file", cfg.ACME.LogFile)

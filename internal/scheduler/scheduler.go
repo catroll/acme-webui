@@ -20,17 +20,20 @@ import (
 
 	"acme-webui/internal/acme"
 	"acme-webui/internal/config"
+	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
-	"acme-webui/internal/settings"
 )
+
+// lastRunKey is the history metadata key holding the last in-app run.
+const lastRunKey = "schedule.last_run"
 
 // Scheduler wakes up periodically and starts a renewal run when due.
 type Scheduler struct {
-	settings *settings.Service
-	runner   *jobs.Runner
-	client   *acme.Client
-	cfg      *config.Config
-	logger   *slog.Logger
+	cfg    *config.Manager
+	runner *jobs.Runner
+	hist   *history.Store
+	client *acme.Client
+	logger *slog.Logger
 
 	parser cron.Parser
 
@@ -48,9 +51,9 @@ type Scheduler struct {
 }
 
 // New returns a scheduler.
-func New(cfg *config.Config, set *settings.Service, runner *jobs.Runner, client *acme.Client, logger *slog.Logger) *Scheduler {
+func New(cfg *config.Manager, runner *jobs.Runner, hist *history.Store, client *acme.Client, logger *slog.Logger) *Scheduler {
 	return &Scheduler{
-		settings: set, runner: runner, client: client, cfg: cfg, logger: logger,
+		cfg: cfg, runner: runner, hist: hist, client: client, logger: logger,
 		parser: cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor),
 		loc:    time.Local,
 		stop:   make(chan struct{}),
@@ -60,6 +63,13 @@ func New(cfg *config.Config, set *settings.Service, runner *jobs.Runner, client 
 // Start begins the ticker.
 func (s *Scheduler) Start() {
 	s.once.Do(func() {
+		if raw, err := s.hist.Meta(lastRunKey); err == nil && raw != "" {
+			if t, err := time.Parse(time.RFC3339, raw); err == nil {
+				s.mu.Lock()
+				s.last = t
+				s.mu.Unlock()
+			}
+		}
 		s.reload(context.Background())
 		s.wg.Add(1)
 		go s.loop()
@@ -83,55 +93,51 @@ func (s *Scheduler) loop() {
 			return
 		case now := <-ticker.C:
 			s.reload(context.Background())
-			if s.cfg.ACME.RotateLogEnabled() && now.Format("2006-01-02") != lastRotate {
+			current := s.cfg.Current()
+			if current.ACME.RotateLogEnabled() && now.Format("2006-01-02") != lastRotate {
 				lastRotate = now.Format("2006-01-02")
-				if rotated, err := acme.RotateLog(s.cfg.ACME.LogFile, s.cfg.ACME.MaxLogSize()); err != nil {
+				if rotated, err := acme.RotateLog(current.ACME.LogFile, current.ACME.MaxLogSize()); err != nil {
 					s.logger.Warn("log rotation failed", "err", err)
 				} else if rotated {
-					s.logger.Info("acme.sh log rotated", "path", s.cfg.ACME.LogFile)
+					s.logger.Info("acme.sh log rotated", "path", current.ACME.LogFile)
 				}
 			}
 		}
 	}
 }
 
-// reload re-reads the effective settings and recomputes the next run when the
+// reload re-reads the configuration and recomputes the next run when the
 // schedule changed.
 func (s *Scheduler) reload(ctx context.Context) {
-	eff, err := s.settings.Get(ctx)
-	if err != nil {
-		s.logger.Warn("scheduler: cannot read settings", "err", err)
-		return
-	}
-	loc, err := time.LoadLocation(eff.ScheduleTimezone)
+	current := s.cfg.Current()
+	loc, err := time.LoadLocation(current.Schedule.Timezone)
 	if err != nil || loc == nil {
 		loc = time.Local
 	}
 
 	s.mu.Lock()
-	changed := eff.ScheduleEnabled != s.enabled || eff.ScheduleCron != s.spec || loc.String() != s.loc.String()
+	changed := current.Schedule.EnabledBool() != s.enabled || current.Schedule.Cron != s.spec || loc.String() != s.loc.String()
 	wasEnabled := s.enabled
-	s.enabled = eff.ScheduleEnabled
-	s.spec = eff.ScheduleCron
+	s.enabled = current.Schedule.EnabledBool()
+	s.spec = current.Schedule.Cron
 	s.loc = loc
 	s.mu.Unlock()
 
 	if changed {
 		if err := s.recompute(time.Now()); err != nil {
 			s.setErr(err.Error())
-			s.logger.Warn("scheduler: invalid cron", "spec", eff.ScheduleCron, "err", err)
+			s.logger.Warn("scheduler: invalid cron", "spec", current.Schedule.Cron, "err", err)
 			return
 		}
 		s.setErr("")
-		s.logger.Info("scheduler configured", "enabled", eff.ScheduleEnabled, "cron", eff.ScheduleCron,
+		s.logger.Info("scheduler configured", "enabled", current.Schedule.EnabledBool(), "cron", current.Schedule.Cron,
 			"timezone", loc.String(), "next", s.Next().Format(time.RFC3339))
-		if !wasEnabled && eff.ScheduleEnabled {
+		if !wasEnabled && current.Schedule.EnabledBool() {
 			s.logger.Info("in-app scheduler enabled; the host crontab entry should be removed to avoid duplicate runs")
 		}
 	}
 
-	// Fire when due.
-	if eff.ScheduleEnabled {
+	if current.Schedule.EnabledBool() {
 		next := s.Next()
 		if !next.IsZero() && !time.Now().Before(next) {
 			s.fire(ctx)
@@ -145,21 +151,27 @@ func (s *Scheduler) fire(ctx context.Context) {
 		s.setErr(err.Error())
 		return
 	}
-	jobsCreated, err := s.runner.SubmitRenewAll(ctx, jobs.TriggerSchedule, "scheduler", false)
+	created, err := s.runner.SubmitRenewAll(ctx, jobs.TriggerSchedule, "scheduler", false)
 	if err != nil {
 		s.setErr("submit: " + err.Error())
 		s.logger.Error("scheduled renewal failed to start", "err", err)
 		return
 	}
+	now := time.Now()
 	s.mu.Lock()
-	s.last = time.Now()
+	s.last = now
 	s.mu.Unlock()
-	_ = s.settings.SetLastScheduledRun(ctx, time.Now().UTC().Format(time.RFC3339))
-	s.logger.Info("scheduled renewal started", "cron", spec, "jobs", len(jobsCreated))
+	if err := s.hist.SetMeta(lastRunKey, now.UTC().Format(time.RFC3339)); err != nil {
+		s.logger.Warn("cannot record the scheduled run", "err", err)
+	}
+	s.logger.Info("scheduled renewal started", "cron", spec, "jobs", len(created))
 }
 
 func (s *Scheduler) recompute(from time.Time) error {
+	s.mu.Lock()
 	spec := strings.TrimSpace(s.spec)
+	loc := s.loc
+	s.mu.Unlock()
 	if spec == "" {
 		return errors.New("empty cron expression")
 	}
@@ -168,7 +180,7 @@ func (s *Scheduler) recompute(from time.Time) error {
 		return fmt.Errorf("parse cron %q: %w", spec, err)
 	}
 	s.mu.Lock()
-	s.next = sched.Next(from.In(s.loc))
+	s.next = sched.Next(from.In(loc))
 	s.mu.Unlock()
 	return nil
 }

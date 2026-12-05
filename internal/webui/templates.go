@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"acme-webui/internal/acme"
-	"acme-webui/internal/store"
+	"acme-webui/internal/history"
 )
 
 var pageNames = []string{
@@ -160,15 +160,15 @@ func expiryLabel(t time.Time) string {
 
 func jobStatusClass(status string) string {
 	switch status {
-	case store.StatusSuccess:
+	case history.StatusSuccess:
 		return "success"
-	case store.StatusFailed:
+	case history.StatusFailed:
 		return "danger"
-	case store.StatusSkipped:
+	case history.StatusSkipped:
 		return "secondary"
-	case store.StatusRunning:
+	case history.StatusRunning:
 		return "info"
-	case store.StatusQueued:
+	case history.StatusQueued:
 		return "warning"
 	}
 	return "secondary"

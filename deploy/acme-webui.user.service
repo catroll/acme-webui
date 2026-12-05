@@ -1,0 +1,38 @@
+# Template for a systemd --user unit. scripts/install.sh renders it into
+# ~/.config/systemd/user/acme-webui.service with the real paths; do not copy it
+# by hand.
+[Unit]
+Description=acme-webui - acme.sh certificate panel
+Documentation=file://@PROJECT_DIR@/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT_DIR@
+Environment=HOME=@HOME@
+ExecStart=@BIN@ --config @CONFIG@
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+
+# The panel writes only its state directory (job history and logs), its own
+# config directory (the UI edits the config file in place) and acme.sh's home
+# (certificates, account.conf, its log). Everything else is read-only. It never
+# needs root.
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@STATE_DIR@ @CONFIG_DIR@ @ACME_HOME@
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

@@ -1,120 +1,245 @@
 #!/usr/bin/env bash
 #
-# Build and install acme-webui as a systemd --user service.
+# Install acme-webui on Linux.
 #
-# What it does, in order:
-#   1. build bin/acme-webui
-#   2. create acme-webui.yaml from the example when it is missing (never
-#      overwrites an existing config)
-#   3. enable acme.sh's own log so the Logs page has something to show
-#   4. render deploy/acme-webui.service with this checkout's path, install it as
-#      a user unit (backing up a differing installed copy) and start it
+# The mode follows the caller:
+#   normal user: binary in ~/.local/bin, config in ~/.config/acme-webui/config.yaml,
+#                state in ~/.local/state/acme-webui, systemd --user service
+#   root:        binary in /usr/local/bin, config in /etc/acme-webui/config.yaml,
+#                state in /var/lib/acme-webui, system-wide systemd service
 #
-# The service keeps its state in the systemd state directory
-# (~/.local/state/acme-webui); a local `make run` uses ./.data from the config.
+# Usage:
+#   sudo ./scripts/install.sh                 # root install (system service)
+#   ./scripts/install.sh                      # user install (systemd --user)
+#   ./scripts/install.sh --bin ./acme-webui   # install a prebuilt binary
+#   ./scripts/install.sh --dry-run            # print what would happen
+#   sudo ./scripts/install.sh --uninstall     # stop and remove the unit
 #
-# It does NOT touch /etc/caddy. Exposure is a separate, explicit step:
-#   scripts/install-caddy-snippet.sh render|diff|install
+# Options:
+#   --root | --user   force a mode (default: auto-detect by uid)
+#   --bin PATH        install this binary instead of building from source
+#   --no-start        install but do not enable/start the service
+#   --dry-run         print commands, change nothing
+#   --uninstall       stop, disable and remove the unit (keeps config and state)
+#   -h, --help        show this help
 #
-# Usage: scripts/install.sh [--no-start] [--with-caddy]
+# The configuration file is never overwritten once it exists, and the service
+# unit is only replaced after keeping a timestamped backup of a differing copy.
 set -euo pipefail
 
 PROJECT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-CONFIG="$PROJECT_DIR/acme-webui.yaml"
 EXAMPLE="$PROJECT_DIR/acme-webui.example.yaml"
-BIN="$PROJECT_DIR/bin/acme-webui"
-UNIT_SRC="$PROJECT_DIR/deploy/acme-webui.service"
-SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-UNIT_DST="$SYSTEMD_USER_DIR/acme-webui.service"
-UNIT_RENDERED=$(mktemp)
-trap 'rm -f "$UNIT_RENDERED"' EXIT
-START=1
-WITH_CADDY=0
 
-for arg in "$@"; do
-	case "$arg" in
-	--no-start) START=0 ;;
-	--with-caddy) WITH_CADDY=1 ;;
-	-h | --help)
-		sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-		exit 0
-		;;
-	*) echo "error: unknown argument $arg" >&2; exit 2 ;;
-	esac
-done
+MODE=""
+BIN_SRC=""
+START=1
+DRY_RUN=0
+UNINSTALL=0
 
 log() { echo "==> $*"; }
-render_unit() { sed "s|@PROJECT_DIR@|$PROJECT_DIR|g" "$UNIT_SRC"; }
+warn() { echo "warning: $*" >&2; }
 die() { echo "error: $*" >&2; exit 1; }
 
-# --- 1. build --------------------------------------------------------------
-log "building $BIN"
-mkdir -p "$PROJECT_DIR/bin"
-VERSION=$(git -C "$PROJECT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)
-(
-	cd "$PROJECT_DIR"
-	source scripts/goenv.sh
-	go build -trimpath -ldflags "-X main.version=$VERSION" -o "$BIN" .
-)
+usage() {
+	sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
 
-# --- 2. config -------------------------------------------------------------
-if [ -f "$CONFIG" ]; then
-	log "config exists: $CONFIG (left untouched)"
-else
-	cp "$EXAMPLE" "$CONFIG"
-	log "created $CONFIG from the example - set notify.ntfy.topic and auth.allowed_origins"
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--root) MODE=root ;;
+	--user) MODE=user ;;
+	--bin) shift; BIN_SRC=${1:?--bin needs a path} ;;
+	--no-start) START=0 ;;
+	--dry-run) DRY_RUN=1 ;;
+	--uninstall) UNINSTALL=1 ;;
+	-h | --help) usage; exit 0 ;;
+	*) die "unknown argument $1 (try --help)" ;;
+	esac
+	shift
+done
+
+if [ -z "$MODE" ]; then
+	if [ "$(id -u)" = 0 ]; then MODE=root; else MODE=user; fi
+fi
+if [ "$MODE" = root ] && [ "$(id -u)" != 0 ] && [ "$DRY_RUN" = 0 ]; then
+	die "root mode needs root; run with sudo, or pass --user"
 fi
 
-# --- 3. acme.sh log --------------------------------------------------------
-if [ -x "$PROJECT_DIR/scripts/enable-acme-log.sh" ]; then
-	bash "$PROJECT_DIR/scripts/enable-acme-log.sh" enable || log "warning: could not enable the acme.sh log"
+# run executes a command unless --dry-run is set.
+run() {
+	if [ "$DRY_RUN" = 1 ]; then
+		printf '  [dry-run] %s\n' "$*"
+		return 0
+	fi
+	"$@"
+}
+
+if [ "$MODE" = root ]; then
+	HOME_DIR=$(getent passwd root | cut -d: -f6)
+	[ -n "$HOME_DIR" ] || HOME_DIR=/root
+	BIN_DIR=/usr/local/bin
+	CONFIG_DIR=/etc/acme-webui
+	CONFIG="$CONFIG_DIR/config.yaml"
+	STATE_DIR=/var/lib/acme-webui
+	UNIT_DIR=/etc/systemd/system
+	UNIT_SRC="$PROJECT_DIR/deploy/acme-webui.system.service"
+	SYSTEMCTL=(systemctl)
 else
-	chmod +x "$PROJECT_DIR/scripts/enable-acme-log.sh" 2>/dev/null || true
-	bash "$PROJECT_DIR/scripts/enable-acme-log.sh" enable || true
+	HOME_DIR=${HOME:?HOME is not set}
+	BIN_DIR="$HOME_DIR/.local/bin"
+	CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME_DIR/.config}/acme-webui"
+	CONFIG="$CONFIG_DIR/config.yaml"
+	STATE_DIR="${XDG_STATE_HOME:-$HOME_DIR/.local/state}/acme-webui"
+	UNIT_DIR="${XDG_CONFIG_HOME:-$HOME_DIR/.config}/systemd/user"
+	UNIT_SRC="$PROJECT_DIR/deploy/acme-webui.user.service"
+	SYSTEMCTL=(systemctl --user)
+fi
+BIN="$BIN_DIR/acme-webui"
+UNIT="$UNIT_DIR/acme-webui.service"
+
+log "mode: $MODE (config $CONFIG, state $STATE_DIR)"
+
+# --- uninstall -------------------------------------------------------------
+if [ "$UNINSTALL" = 1 ]; then
+	if [ -f "$UNIT" ]; then
+		run "${SYSTEMCTL[@]}" disable --now acme-webui.service || true
+		run rm -f "$UNIT"
+		run "${SYSTEMCTL[@]}" daemon-reload
+		log "removed $UNIT"
+	else
+		warn "no unit at $UNIT"
+	fi
+	log "kept the configuration ($CONFIG) and the state ($STATE_DIR)"
+	exit 0
 fi
 
-# --- 4. user unit ----------------------------------------------------------
-mkdir -p "$SYSTEMD_USER_DIR"
-render_unit >"$UNIT_RENDERED"
-if [ -f "$UNIT_DST" ] && ! cmp -s "$UNIT_RENDERED" "$UNIT_DST"; then
-	backup="$UNIT_DST.bak.$(date +%Y%m%d-%H%M%S)"
-	cp -p "$UNIT_DST" "$backup"
+# --- build -----------------------------------------------------------------
+if [ -z "$BIN_SRC" ]; then
+	command -v go >/dev/null 2>&1 || die "go is not installed; pass --bin with a prebuilt binary"
+	log "building the binary"
+	VERSION=$(git -C "$PROJECT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)
+	if [ "$DRY_RUN" = 1 ]; then
+		echo "  [dry-run] (cd $PROJECT_DIR && source scripts/goenv.sh && go build -trimpath -ldflags -X main.version=$VERSION -o bin/acme-webui .)"
+	else
+		(
+			cd "$PROJECT_DIR"
+			source scripts/goenv.sh
+			go build -trimpath -ldflags "-X main.version=$VERSION" -o bin/acme-webui .
+		)
+	fi
+	BIN_SRC="$PROJECT_DIR/bin/acme-webui"
+fi
+[ -f "$BIN_SRC" ] || die "binary not found: $BIN_SRC"
+
+# --- config ----------------------------------------------------------------
+if [ ! -f "$CONFIG" ]; then
+	run mkdir -p "$CONFIG_DIR"
+	run install -m 0600 "$EXAMPLE" "$CONFIG"
+	log "created $CONFIG - set auth.allowed_origins and notify.ntfy.topic before exposing it"
+else
+	log "config exists, left untouched: $CONFIG"
+	if [ "$(stat -c %a "$CONFIG")" != "600" ]; then
+		warn "$CONFIG is not mode 0600; it can contain DNS credentials and an ntfy token"
+	fi
+fi
+
+# The unit needs the acme.sh home; read it from the config (default ~/.acme.sh).
+ACME_HOME=$(awk '
+	/^acme:[[:space:]]*$/ { in_acme = 1; next }
+	/^[^[:space:]#]/ { in_acme = 0 }
+	in_acme && /^[[:space:]]+home:/ { sub(/^[[:space:]]+home:[[:space:]]*/, ""); gsub(/["'\'']/, ""); print; exit }
+' "$CONFIG" 2>/dev/null || true)
+[ -n "$ACME_HOME" ] || ACME_HOME="~/.acme.sh"
+case "$ACME_HOME" in
+"~") ACME_HOME="$HOME_DIR" ;;
+"~/"*) ACME_HOME="$HOME_DIR/${ACME_HOME#\~/}" ;;
+esac
+LISTEN=$(sed -n 's/^listen:[[:space:]]*//p' "$CONFIG" 2>/dev/null | head -n1 | tr -d '"'"'"'')
+[ -n "$LISTEN" ] || LISTEN=127.0.0.1:8796
+
+# --- binary and state ------------------------------------------------------
+run install -d -m 0755 "$BIN_DIR"
+run install -m 0755 "$BIN_SRC" "$BIN"
+log "installed $BIN"
+
+run install -d -m 0700 "$STATE_DIR"
+log "state dir: $STATE_DIR"
+
+# --- systemd unit ----------------------------------------------------------
+render_unit() {
+	sed \
+		-e "s|@PROJECT_DIR@|$PROJECT_DIR|g" \
+		-e "s|@BIN@|$BIN|g" \
+		-e "s|@CONFIG@|$CONFIG|g" \
+		-e "s|@CONFIG_DIR@|$(dirname "$CONFIG")|g" \
+		-e "s|@STATE_DIR@|$STATE_DIR|g" \
+		-e "s|@ACME_HOME@|$ACME_HOME|g" \
+		-e "s|@HOME@|$HOME_DIR|g" \
+		"$UNIT_SRC"
+}
+
+run install -d -m 0755 "$UNIT_DIR"
+RENDERED=$(mktemp)
+trap 'rm -f "$RENDERED"' EXIT
+render_unit >"$RENDERED"
+if [ -f "$UNIT" ] && ! cmp -s "$RENDERED" "$UNIT"; then
+	backup="$UNIT.bak.$(date +%Y%m%d-%H%M%S)"
+	run cp -p "$UNIT" "$backup"
 	log "installed unit differed; backup: $backup"
 fi
-install -m 0644 "$UNIT_RENDERED" "$UNIT_DST"
-rm -f "$UNIT_RENDERED"
-log "unit installed: $UNIT_DST"
+run install -m 0644 "$RENDERED" "$UNIT"
+log "unit installed: $UNIT"
 
-systemctl --user daemon-reload
-if [ "$START" = 1 ]; then
-	# enable is idempotent; restart (not "enable --now") so an already running
-	# service picks up the binary that was just rebuilt.
-	systemctl --user enable acme-webui.service
-	systemctl --user restart acme-webui.service
-	log "service enabled and restarted"
-	sleep 1
-	systemctl --user --no-pager --lines=8 status acme-webui.service || true
+# --- acme.sh log -----------------------------------------------------------
+if [ -x "$ACME_HOME/acme.sh" ]; then
+	if [ "$DRY_RUN" = 1 ]; then
+		echo "  [dry-run] ACME_HOME=$ACME_HOME scripts/enable-acme-log.sh enable"
+	else
+		ACME_HOME="$ACME_HOME" bash "$PROJECT_DIR/scripts/enable-acme-log.sh" enable ||
+			warn "could not enable the acme.sh log; the Logs page will be empty"
+	fi
 else
-	log "skipped start (--no-start); run: systemctl --user enable --now acme-webui.service"
+	warn "no acme.sh at $ACME_HOME; set acme.home in $CONFIG and run scripts/enable-acme-log.sh later"
+fi
+
+# --- start -----------------------------------------------------------------
+run "${SYSTEMCTL[@]}" daemon-reload
+if [ "$START" = 1 ]; then
+	# enable is idempotent; restart (not "enable --now") so a rebuilt binary is
+	# actually the one serving.
+	run "${SYSTEMCTL[@]}" enable acme-webui.service
+	run "${SYSTEMCTL[@]}" restart acme-webui.service
+	log "service enabled and restarted"
+	if [ "$DRY_RUN" = 0 ]; then
+		"${SYSTEMCTL[@]}" --no-pager --lines=5 status acme-webui.service || true
+	fi
+else
+	log "not started (--no-start); run: ${SYSTEMCTL[*]} enable --now acme-webui.service"
 fi
 
 # --- health ----------------------------------------------------------------
-listen=$(grep -E '^listen:' "$CONFIG" | head -n1 | sed -E 's/^listen:[[:space:]]*//; s/["'\'']//g')
-listen=${listen:-127.0.0.1:8796}
-if command -v curl >/dev/null 2>&1; then
+if [ "$DRY_RUN" = 0 ] && [ "$START" = 1 ] && command -v curl >/dev/null 2>&1; then
 	for _ in $(seq 1 20); do
-		if curl -fsS "http://$listen/healthz" >/dev/null 2>&1; then
-			log "health: ok (http://$listen/healthz)"
+		if curl -fsS "http://$LISTEN/healthz" >/dev/null 2>&1; then
+			log "health: ok (http://$LISTEN/healthz)"
 			break
 		fi
 		sleep 0.5
 	done
 fi
 
-if [ "$WITH_CADDY" = 1 ]; then
-	bash "$PROJECT_DIR/scripts/install-caddy-snippet.sh" install
-else
-	log "next: expose it through Caddy with"
-	echo "      scripts/install-caddy-snippet.sh diff"
-	echo "      scripts/install-caddy-snippet.sh install"
-fi
+cat <<EOF
+
+acme-webui is installed.
+  config   $CONFIG   (mode 0600; the UI edits it in place)
+  state    $STATE_DIR
+  service  acme-webui.service (${SYSTEMCTL[*]})
+
+Next:
+  1. Put an authenticating reverse proxy in front of http://$LISTEN.
+     For this host's Caddy and tinyauth setup:
+       scripts/install-caddy-snippet.sh diff
+       scripts/install-caddy-snippet.sh install
+  2. Set notify.ntfy.topic (Notifications page) to receive rotation pushes.
+  3. Keep exactly one renewal owner: the host crontab, or schedule.enabled.
+EOF

@@ -12,16 +12,8 @@ Re-run it after changing `go.mod`.
 
 | Module | Version | License | License files |
 | --- | --- | --- | --- |
-| `github.com/dustin/go-humanize` | `v1.1.0` | MIT | [dir](<licenses/github.com/dustin/go-humanize@v1.1.0>) |
-| `github.com/google/uuid` | `v1.6.0` | BSD-3-Clause | [dir](<licenses/github.com/google/uuid@v1.6.0>) |
-| `github.com/remyoudompheng/bigfft` | `v0.0.0-20230129092748-24d4a6f8daec` | BSD-3-Clause | [dir](<licenses/github.com/remyoudompheng/bigfft@v0.0.0-20230129092748-24d4a6f8daec>) |
 | `github.com/robfig/cron/v3` | `v3.0.1` | MIT | [dir](<licenses/github.com/robfig/cron/v3@v3.0.1>) |
-| `golang.org/x/sys` | `v0.49.0` | BSD-3-Clause | [dir](<licenses/golang.org/x/sys@v0.49.0>) |
 | `go.yaml.in/yaml/v3` | `v3.0.6` | Apache-2.0 | [dir](<licenses/go.yaml.in/yaml/v3@v3.0.6>) |
-| `modernc.org/libc` | `v1.80.1` | BSD-3-Clause | [dir](<licenses/modernc.org/libc@v1.80.1>) |
-| `modernc.org/mathutil` | `v1.7.1` | BSD-3-Clause | [dir](<licenses/modernc.org/mathutil@v1.7.1>) |
-| `modernc.org/memory` | `v1.12.1` | BSD-3-Clause | [dir](<licenses/modernc.org/memory@v1.12.1>) |
-| `modernc.org/sqlite` | `v1.64.0` | BSD-3-Clause | [dir](<licenses/modernc.org/sqlite@v1.64.0>) |
 
 ## Vendored web assets
 

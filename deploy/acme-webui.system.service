@@ -1,0 +1,37 @@
+# Template for a system-wide systemd unit, used when the panel is installed as
+# root (config at /etc/acme-webui/config.yaml, state under /var/lib/acme-webui).
+# scripts/install.sh renders it; do not copy it by hand.
+[Unit]
+Description=acme-webui - acme.sh certificate panel
+Documentation=file://@PROJECT_DIR@/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=@PROJECT_DIR@
+Environment=HOME=@HOME@
+ExecStart=@BIN@ --config @CONFIG@
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+
+# Runs as root because it drives root's acme.sh installation; it writes only the
+# state directory, the config directory and acme.sh's home. Keep the listener
+# on loopback: the reverse proxy is the only authentication layer.
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@STATE_DIR@ @CONFIG_DIR@ @ACME_HOME@
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

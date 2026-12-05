@@ -1,150 +1,140 @@
 # acme-webui - operations
 
-This is the operations reference, written against the reference deployment on
-the author's host; adapt paths and domains when deploying elsewhere. Read the
-security and cost review (section 7) before exposing the panel anywhere.
+Reference deployment notes. The panel has no database: one YAML configuration
+file holds everything you can change from the UI, and job history is kept as
+files under the state directory.
+
+Read the security and cost review (section 7) before exposing the panel.
 
 ## 1. What runs where
 
-| Component | Path |
-|---|---|
-| Binary | `bin/acme-webui` (built by `make build`) |
-| Config | `acme-webui.yaml` (not committed; `acme-webui.example.yaml` is) |
-| State (service) | `~/.local/state/acme-webui/` - `acme-webui.db`, `logs/job-*.log`, `secrets/*.env` (systemd `StateDirectory`, mode 0700) |
-| State (`make run`) | `./.data/...` from `data_dir` in the config |
-| Service | `~/.config/systemd/user/acme-webui.service`, rendered from `deploy/acme-webui.service` with the checkout path |
-| Certificates | `~/.acme.sh` - read and driven, never copied |
-| acme.sh log | `~/.acme.sh/acme.sh.log` (shown, filtered, rotated by the panel) |
-| Edge | `/etc/caddy/Caddyfile`, block installed by `scripts/install-caddy-snippet.sh`; public URL `https://acme.eqr.hosts.d3v.cn` |
+| | Normal user (systemd --user) | root (system systemd) |
+|---|---|---|
+| Binary | `~/.local/bin/acme-webui` | `/usr/local/bin/acme-webui` |
+| Config | `~/.config/acme-webui/config.yaml` (or `$XDG_CONFIG_HOME`) | `/etc/acme-webui/config.yaml` |
+| State | `~/.local/state/acme-webui/` (or `$XDG_STATE_HOME`) | `/var/lib/acme-webui/` |
+| Unit | `~/.config/systemd/user/acme-webui.service` | `/etc/systemd/system/acme-webui.service` |
+| Service manager | `systemctl --user` | `systemctl` |
+| acme.sh | `~/.acme.sh` of that user | `/root/.acme.sh` |
 
-The process listens on `127.0.0.1:8796` and has no login of its own. It is a
-systemd `--user` unit: it runs while `catroll` has a login session, like the
-other user services on this machine.
+The state directory contains `jobs/` (one JSON file per job), `logs/` (one log
+per job), `notifications.jsonl` and `meta.json` (last scheduled run). Nothing
+else is stored by the panel: certificates and their configuration stay in the
+acme.sh home and are never copied.
+
+The default paths are chosen by the binary from its effective uid (`euid`), and
+`scripts/install.sh` picks the matching unit. `-config` and
+`ACME_WEBUI_CONFIG` override the config path; `state_dir` and
+`ACME_WEBUI_STATE_DIR` override the state directory.
 
 ## 2. Install
 
 ```sh
-make install          # or: scripts/install.sh [--no-start] [--with-caddy]
+./scripts/install.sh                       # current user, systemd --user
+sudo ./scripts/install.sh                  # root, system-wide service
+./scripts/install.sh --bin ./acme-webui    # skip the build, install a binary
+./scripts/install.sh --dry-run             # print every action, change nothing
+sudo ./scripts/install.sh --uninstall      # stop, disable and remove the unit
 ```
 
-The installer, in order:
+The installer:
 
-1. builds `bin/acme-webui` (with `-X main.version=$(git describe ...)`);
-2. copies `acme-webui.example.yaml` to `acme-webui.yaml` only when the file is
-   missing - an existing config is never overwritten;
-3. runs `scripts/enable-acme-log.sh`, which appends `LOG_FILE=...` to
-   `~/.acme.sh/account.conf` after keeping a timestamped backup, then proves it
-   by running one acme.sh read;
-4. renders `deploy/acme-webui.service` (replacing `@PROJECT_DIR@` with this
-   checkout's path) into `~/.config/systemd/user/` - a differing installed copy
-   is backed up as `.bak.<timestamp>` - then `daemon-reload`, `enable` and
-   `restart`;
-5. waits for `GET /healthz` and prints the unit status.
+1. builds `bin/acme-webui` unless `--bin` is given;
+2. installs the binary and creates the state directory (0700);
+3. copies `acme-webui.example.yaml` to the config path only when it is missing
+   (mode 0600) and never overwrites an existing config;
+4. renders `deploy/acme-webui.user.service` or `deploy/acme-webui.system.service`
+   with the real paths, backing up a differing installed unit;
+5. enables acme.sh's own log for the configured `acme.home` (backup + proof, see
+   `scripts/enable-acme-log.sh`);
+6. `daemon-reload`, `enable`, `restart` and a health check against `listen`.
 
-The unit declares `StateDirectory=acme-webui`, so systemd creates
-`~/.local/state/acme-webui` (0700) before the sandbox starts and sets
-`ACME_WEBUI_DATA_DIR` to it. That directory must not live inside the checkout:
-the unit mounts the checkout read-only, and a missing writable path makes
-systemd fail the unit with `226/NAMESPACE` instead of starting it.
+Both units mount the system and the home directory read-only and leave only the
+state directory and the acme.sh home writable. The root unit runs as root
+because it drives root's acme.sh installation.
 
-Check and roll back:
+## 3. The configuration file
+
+There is exactly one file, and the UI edits it in place: comments, key order and
+keys the panel does not manage are preserved. Because it can contain DNS
+credentials and an ntfy token it is written with mode 0600, and the service
+warns at startup if it is readable by other users.
 
 ```sh
-scripts/enable-acme-log.sh check          # exits 1 when LOG_FILE is not set
-systemctl --user status acme-webui
-journalctl --user -u acme-webui -n 50
-make uninstall                            # stops+removes the unit, keeps config and data
+$EDITOR ~/.config/acme-webui/config.yaml    # user install
+sudo $EDITOR /etc/acme-webui/config.yaml    # root install
+acme-webui -check -config ...               # validate without starting
 ```
 
-**Why the acme.sh log is enabled:** acme.sh only writes a log when `LOG_FILE`
-is set. Cron runs do not pass `--log`, so without this the Logs page would show
-nothing about host-cron renewals. The panel itself passes `--log` only on
-mutating calls (`--issue`, `--renew`, `--remove`); read calls (`--list`,
-`--info`, `--version`) never rewrite `account.conf`.
+Changes made by hand are picked up on restart (the running process keeps the
+loaded copy). Changes made in the UI take effect immediately.
 
-## 3. Exposure (Caddy + tinyauth)
+## 4. Exposure
 
-The panel assumes the reverse proxy has already authenticated the caller, like
-every other `.eqr.hosts.d3v.cn` service on this host: `forward_auth` against
-`127.0.0.1:3000` (tinyauth) sets `Remote-User` and friends.
+The panel has no login of its own: it listens on `127.0.0.1:8796` and trusts the
+identity header set by an authenticating reverse proxy. `forward_auth` against
+tinyauth is what the reference deployment on this host uses; the Caddy block is
+in `deploy/caddy/acme-webui.caddy.in` and is installed by
+`scripts/install-caddy-snippet.sh` (`render`, `diff`, `install`, `uninstall`).
 
-```sh
-scripts/install-caddy-snippet.sh render    # print the block
-scripts/install-caddy-snippet.sh diff      # compare with the live Caddyfile
-scripts/install-caddy-snippet.sh install   # validate, back up, install, reload
-scripts/install-caddy-snippet.sh uninstall # remove the block, reload
-```
-
-The write goes through `sudo -n eqr-ops caddy-config-put`, which validates the
-new file, keeps a backup and only then reloads Caddy. The block is delimited by
-`# >>> acme-webui` / `# <<< acme-webui`, so re-running install replaces it
-instead of duplicating it. The source of the block is
-`deploy/caddy/acme-webui.caddy.in`; the tests can drive the script against a
-plain file with `CADDYFILE=/tmp/Caddyfile`.
-
-The exact host must also be in `auth.allowed_origins` in `acme-webui.yaml`:
+The public URL must be listed in `auth.allowed_origins`:
 
 ```yaml
 auth:
   require_identity_header: true
   allowed_origins:
-    - https://acme.eqr.hosts.d3v.cn
+    - https://acme.example.com
 ```
 
-`require_identity_header: true` makes a broken proxy configuration return 403
-instead of opening the panel; keep it enabled in production.
+`scripts/install-caddy-snippet.sh install` writes through
+`sudo -n eqr-ops caddy-config-put` on this host (it validates, backs up and only
+then reloads); on another host, put the same block in your own Caddyfile.
 
-## 4. Configuration reference
+## 5. Configuration reference
 
-`acme-webui.yaml` is loaded from `-config PATH`, `$ACME_WEBUI_CONFIG`, or
-`./acme-webui.yaml`. The installed unit passes the config path and overrides
-`data_dir` with `$ACME_WEBUI_DATA_DIR` (the systemd state directory). Precedence: built-in defaults < YAML < environment
-variables < CLI flags. Unknown keys are a startup error (`KnownFields`).
-`acme-webui.example.yaml` carries the same keys with comments.
+`acme-webui.example.yaml` carries the same keys with comments and examples.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `listen` | `127.0.0.1:8796` | HTTP listen address |
-| `data_dir` | `.data` | SQLite, job logs, credential files (created 0700); `~` is expanded |
-| `acme.home` | `$HOME/.acme.sh` | acme.sh installation to drive; a leading `~` is expanded |
-| `acme.command` | `<home>/acme.sh` | executable override; `~` is expanded |
+| `state_dir` | user `~/.local/state/acme-webui`, root `/var/lib/acme-webui` | job history and logs |
+| `acme.home` | `~/.acme.sh` | acme.sh installation to drive; `~` is expanded |
+| `acme.command` | `<home>/acme.sh` | executable override |
 | `acme.log_file` | `<home>/acme.sh.log` | log shown/downloaded/rotated; `~` is expanded |
 | `acme.timeout` | `10m` | limit for one acme.sh invocation (min 10s) |
-| `acme.default_ca` | `letsencrypt` | pre-selected `--server` (`letsencrypt`, `letsencrypt_test`, `zerossl`, `google`, `sslcom`, `actalis`, or a directory URL) |
+| `acme.default_ca` | `letsencrypt` | pre-selected `--server` (alias or directory URL) |
 | `acme.default_key_length` | `ec-256` | pre-selected `--keylength` |
 | `acme.max_log_bytes` | `5242880` | rotate above this size |
-| `acme.rotate_log` | `true` | daily rotation (00:00, first tick after midnight) |
+| `acme.rotate_log` | `true` | daily rotation |
 | `schedule.enabled` | `false` | let the panel run renewals |
-| `schedule.cron` | `10 21 * * *` | five-field cron, evaluated in `schedule.timezone` |
+| `schedule.cron` | `10 21 * * *` | five-field cron, interpreted in `schedule.timezone` |
 | `schedule.timezone` | `Asia/Shanghai` | IANA name or `Local` |
 | `auth.identity_header` | `Remote-User` | header shown as the actor; empty disables |
 | `auth.require_identity_header` | `false` | reject requests without the header |
 | `auth.allowed_origins` | `[]` | origin allow-list for unsafe methods; the public URL must be here |
 | `notify.provider` | `` (off) | only `ntfy` |
+| `notify.enabled` | `false` | push switch; falls back to "provider and topic set" |
 | `notify.ntfy.base_url` | `https://ntfy.sh` | ntfy server, no topic |
 | `notify.ntfy.topic` | `` | 1-64 chars of `A-Z a-z 0-9 _ -` |
-| `notify.ntfy.token` | `` | access token; the Notifications page stores it in `.data/secrets/ntfy.env` instead |
+| `notify.ntfy.token` | `` | access token for a protected topic |
 | `notify.ntfy.priority` | `default` | default priority for pushes |
 | `notify.ntfy.on_skipped` | `false` | also push "not due, skipped" results |
+| `dns_providers` | `[]` | list of `{hook, note, credentials}` managed on the DNS API page |
 | `log.level` | `info` | `debug`, `info`, `warn`, `error` |
 | `log.format` | `json` | `json` or `text` |
 
 Environment variables: `ACME_WEBUI_CONFIG`, `ACME_WEBUI_LISTEN`,
-`ACME_WEBUI_DATA_DIR`, `ACME_WEBUI_ACME_HOME`, `ACME_WEBUI_ACME_LOG`,
+`ACME_WEBUI_STATE_DIR`, `ACME_WEBUI_ACME_HOME`, `ACME_WEBUI_ACME_LOG`,
 `ACME_WEBUI_NTFY_URL`, `ACME_WEBUI_NTFY_TOPIC`, `ACME_WEBUI_NTFY_TOKEN`,
 `ACME_WEBUI_LOG_LEVEL`, `ACME_WEBUI_SCHEDULE_ENABLED`.
 
-Settings edited in the UI (schedule, ntfy endpoint/topic/token) are stored in
-SQLite and override the YAML for exactly those keys. **Reset to YAML** on the
-Settings page removes the schedule override.
+## 6. Behaviour details
 
-## 5. Behaviour details
-
-**Jobs.** Every `--issue`, `--renew` and `--remove` becomes a row in `jobs` and
-a file in `.data/logs/`. A single background worker serializes acme.sh runs.
-The panel refuses to start an operation for a certificate that already has a
-queued or running job. A job left running by a crash is marked failed on the
-next start.
+**Jobs.** Every `--issue`, `--renew` and `--remove` becomes a JSON record under
+`state/jobs/` and a log under `state/logs/`. A single background worker
+serializes acme.sh runs. The panel refuses to start an operation for a
+certificate that already has a queued or running job. A job left running by a
+crash is marked failed on the next start.
 
 **Exit code 2 is not an error.** acme.sh returns 2 when a certificate is not yet
 due; the job is recorded as `skipped` with the next renewal date in its summary.
@@ -152,88 +142,49 @@ due; the job is recorded as `skipped` with the next renewal date in its summary.
 **Renewal schedule.** The panel never edits the host crontab. It reports the
 `acme.sh --cron` entries it finds and their next run. If you enable the in-app
 scheduler (`schedule.enabled`), the panel runs `--renew` per certificate at that
-cron; keep only one owner or run both knowingly (the second run reports "not
-due"). Enabling it while a crontab entry exists produces an explicit warning.
+cron; keep only one owner, or run both knowingly (the second run reports "not
+due"). The last in-app run is kept in `state/meta.json`.
 
 **Rotation push.** Sent on a successful issue/renewal and on failure; "skipped"
 only when `on_skipped` is on. Failures use priority `high`. Every attempt is
-recorded in `notifications` with `sent`, `failed` or `disabled`, so a silent
-channel is distinguishable from a disabled one. Only ntfy is implemented; the
-provider registry is a one-method interface if another is ever added.
+appended to `state/notifications.jsonl` with `sent`, `failed` or `disabled`, so
+a silent channel is distinguishable from a disabled one. Only ntfy is
+implemented; the provider registry is a one-method interface if another is ever
+added.
 
-**DNS credentials.** Stored as `.data/secrets/<hook>.env` (0600) and passed to
-acme.sh as environment variables on issue and renewal. acme.sh may also keep
-its own copy in `account.conf` (it saves what it is given); both are fine, and
-the panel's copy is used for jobs it starts. The UI only shows a masked tail;
-an empty field keeps the current value, the `clear` checkbox removes all values.
-**Import** copies matching `SAVED_*` values from `account.conf` into the panel
-store. A provider whose credentials exist in neither place still appears in the
-issue form - acme.sh will fail the challenge and the job log says why.
-
-**Paths under systemd.** The service's state directory is
-`~/.local/state/acme-webui`; the config is still read from the checkout, and
-`~/.acme.sh` is the only other writable path. A local `make run` writes `./.data`
-instead and needs no unit.
+**DNS credentials.** Stored in `dns_providers` in the config file, passed to
+acme.sh as environment variables on issue and renewal. acme.sh may also keep its
+own copy in `account.conf` (it saves what it is given); both are fine, and the
+config file wins for jobs started here. The UI only shows a masked tail; an
+empty field keeps the current value, the `clear` checkbox removes all values.
+**Import** copies matching `SAVED_*` values from `account.conf` into the config
+file. A provider whose credentials exist in neither place still appears in the
+issue form; acme.sh will fail the challenge and the job log says why.
 
 **Logs.** The acme.sh log page supports tail (100-5000 lines), case-insensitive
 filter, download, and rotation to `.1/.2/.3`. Only files named like the live log
-are downloadable from that directory. Job logs are stored per job and redacted:
-every stored credential value is replaced by `***` before the log is written.
-
-## 6. Verification
-
-Run on 2026-12-05.
-
-```sh
-make check                                   # gofmt check, ASCII check, go vet, go test ./...
-```
-
-- `make ascii-check` proves every first-party file is ASCII; the vendored
-  Bootstrap CSS and the copied third-party license texts under `licenses/` are
-  exempt because they must stay verbatim.
-- Unit/integration tests (`internal/.../*_test.go`) drive the real HTTP handler
-  against a fake `acme.sh` and a fake ntfy server: page rendering, form
-  validation keeping input, cross-origin rejection, identity requirement, issue
-  -> job -> redacted log -> push, skip/failure paths, remove, DNS credential
-  storage/masking/clear/import, log tail/filter/download, schedule save/reset,
-  healthz.
-- Browser checks over the Chrome DevTools Protocol (headless Chromium):
-  Bootstrap applied (`position: sticky`, flex navbar), no horizontal overflow at
-  1440 px, provider filter narrows 169 options to matching ones, a cancelled
-  `confirm()` prevents submission, a queued job page polls
-  `/jobs/<id>/status` (server log showed repeated requests), no console errors.
-- Live read-only run against the real `~/.acme.sh`: all pages 200, 15
-  certificates listed, certificate detail shows the parsed X.509 dates, file
-  download serves the PEM, `GET /healthz` returns `{"status":"ok",...}`.
-- Installed under systemd: loopback `GET /` is 403 without `Remote-User` and
-  200 with it; a `POST .../renew` for a not-due certificate ran under the unit,
-  wrote its log, and came back `skipped` with exit code 2, proving the sandbox
-  can execute acme.sh and write `~/.acme.sh`.
-- Edge: `https://acme.eqr.hosts.d3v.cn/` returns 302 to the tinyauth login for
-  an unauthenticated client, and the app answers `/healthz` on loopback. Because
-  `forward_auth` covers every path, external monitoring must call `healthz` over
-  loopback (or through an authenticated route), not the public URL.
-- No certificate was issued or renewed during verification: that would hit
-  Let's Encrypt and the DNS provider, which needs an explicit request.
+are downloadable from that directory. Job logs are redacted: every stored
+credential value is replaced by `***` before the log is written.
 
 ## 7. Security and cost review
 
 ### Trust boundaries
 
-1. **Browser -> Caddy.** Caddy (tinyauth) is the only authenticator.
-2. **Caddy -> panel.** Loopback. `forward_auth` injects `Remote-User` after
-   stripping any client-supplied `Remote-*` header. The panel uses that header
-   for display and the job actor only; it does not make authorization decisions
-   with it beyond `require_identity_header`.
+1. **Browser -> proxy.** The reverse proxy is the only authenticator.
+2. **Proxy -> panel.** Loopback. The proxy strips client-supplied `Remote-*`
+   headers and injects the identity after authentication. The panel uses that
+   header for display and the job actor; it does not make authorization
+   decisions with it beyond `require_identity_header`.
 3. **Panel -> acme.sh.** Arguments are passed with `exec.Command` (no shell), so
-   domain/hook/key/server values cannot inject a command. Domains are validated
-   against a DNS-name regex, key lengths and CA aliases against allow-lists, the
-   DNS hook must be an existing `dnsapi/*.sh`, file downloads use allow-lists,
-   and provider credential names must match `[A-Za-z_][A-Za-z0-9_]*`.
-4. **Panel -> ~/.acme.sh.** The process runs as the service user and can read
-   private keys and write `account.conf`. The systemd unit makes everything else
-   read-only (`ProtectSystem=strict`, `ProtectHome=read-only`, only `.data` and
-   `~/.acme.sh` writable) and never runs privileged.
+   domain, hook, key and server values cannot inject a command. Domains are
+   validated against a DNS-name regex, key lengths and CA aliases against
+   allow-lists, the DNS hook must be an existing `dnsapi/*.sh`, file downloads
+   use allow-lists, and credential names must match `[A-Za-z_][A-Za-z0-9_]*`.
+4. **Panel -> files.** The configuration file holds DNS credentials and the ntfy
+   token; it is written 0600 and never rendered in full. The systemd unit leaves
+   only the state directory and the acme.sh home writable. In root mode the
+   process is root: a bug in the panel, or in acme.sh, is a root bug, which is
+   why the default install is per-user.
 
 ### Controls implemented
 
@@ -241,78 +192,113 @@ make check                                   # gofmt check, ASCII check, go vet,
   `Referer`) matching `auth.allowed_origins` or the request host; a missing or
   foreign origin is 403. Cookies are `HttpOnly`/`SameSite=Lax` and only carry a
   flash message.
-- **Fail closed:** `require_identity_header: true` turns "proxy lost its auth
-  wiring" into 403 instead of an open panel.
+- **Fail closed:** `require_identity_header: true` turns "the proxy lost its
+  auth wiring" into 403 instead of an open panel.
 - **Headers:** `nosniff`, `DENY` framing, `no-referrer`, a self-only CSP
   (`script-src 'self'`), `no-store` on HTML.
-- **Secrets:** credential files 0600 (`UMask=0077` in the unit), never echoed to
-  HTML or JSON, masked as `****<last4>`, redacted from job logs. The ntfy token
-  is also accepted from the environment and never rendered.
+- **Secrets:** config 0600 (UMask 0077 in both units), credentials and token
+  never echoed to HTML, masked as `****<last4>`, redacted from job logs.
 - **Input limits:** unsafe bodies capped at 1 MiB; tail reads capped; log
-  download restricted to log names; job log path must stay under `.data/logs`.
+  download restricted to log names; job log paths must stay under the state
+  directory.
 - **Audit:** one JSON request log line per request (method, path, status,
-  duration, IP, actor), plus the job and notification tables.
-- **Crash safety:** stale jobs closed on restart; the SQLite file and secrets are
-  inside the unit's writable paths.
+  duration, IP, actor), plus the job and notification records.
+- **Crash safety:** job files are written atomically; stale jobs are closed on
+  restart.
 
-### Residual risk (accepted, documented)
+### Residual risk
 
-- **No login of its own.** Anyone who can reach `127.0.0.1:8796` (any local
-  account, or anything that can bind/forward that port) has full control,
-  including private-key download. Loopback binding plus proxy auth is the
-  boundary; `require_identity_header` does not prove the header came from the
-  proxy, it only proves *a* header arrived.
+- **No login of its own.** Anyone who can reach the listen address (any local
+  account, or anything that can forward that port) has full control, including
+  private-key download. Loopback plus proxy auth is the boundary;
+  `require_identity_header` proves a header arrived, not that the proxy sent it.
 - **One authorization level.** Every authenticated proxy user can issue and
-  remove certificates. tinyauth groups are not consulted.
+  remove certificates. Proxy groups are not consulted.
 - **No per-user quota.** The worker serializes runs and refuses a second
   operation on the same certificate, but a logged-in user can still repeatedly
-  force-renew and consume Let's Encrypt rate limits. Mitigation: do not expose
-  `force` casually, and watch the job history; Let's Encrypt limits (5 duplicate
-  certs/week, 5 failed validations/hour, 300 new orders/3h per account) are the
-  natural brake.
+  force-renew and consume Let's Encrypt rate limits (5 duplicate certs/week, 5
+  failed validations/hour, 300 new orders/3h per account).
+- **Root mode** puts the panel, acme.sh and the private keys in one root-owned
+  trust domain. Use it only where the certificates are root's.
 - **Push payloads** contain domain names and expiry dates, not keys. A public
   ntfy topic is guessable: use a random topic or a self-hosted server with a
   token.
-- **acme.sh log** may contain domains and error text (no keys); it is readable by
-  the user, as before.
 
 ### Cost
 
 - No paid API. Let's Encrypt, the DNS provider APIs and ntfy are free at this
-  volume; the only real budget is DNS/Let's Encrypt rate limits above.
+  volume; the real budget is DNS/Let's Encrypt rate limits above.
 - ntfy: one request per event (issue success, renewal success, failure; plus
   skipped when enabled) - a handful per month at the current 15 certificates.
-- Disk: SQLite grows by one row per job plus a job log; logs are small (a renewal
-  log is a few KB), and the acme.sh log is rotated at 5 MiB with three copies.
-  No automatic job-history pruning: at ~15 certificates/day it stays in the
-  single-digit MB range for years; if it ever matters, delete rows older than a
-  year.
-- Memory: the unit caps at 512 MiB; steady state is a few MB.
+- Disk: one JSON file and one small log per job, a JSONL notification log and
+  the acme.sh log (rotated at 5 MiB, three copies). No automatic job-history
+  pruning; at ~15 certificates/day the history stays in the single-digit MB
+  range for years. If it ever matters, delete files under `state/jobs/` and
+  `state/logs/` older than a year while the service is stopped.
+- Memory: both units cap at 512 MiB; steady state is a few MB.
 
-## 8. Troubleshooting
+## 8. Verification
+
+Run on 2026-12-05.
+
+```sh
+make check        # gofmt, ASCII check, go vet, go test ./...
+```
+
+- Config tests cover uid-based default paths, `~` expansion, unknown keys,
+  validation and the YAML editor: comments and unrelated keys survive a save,
+  nested sections are created, the file is written 0600, an invalid update does
+  not touch the disk, and DNS provider add/replace/delete round-trips.
+- History tests cover create/start/finish, filters and paging, restart
+  persistence, stale-job recovery, notifications and metadata.
+- Web UI tests drive the real handler against a fake `acme.sh` and a fake ntfy
+  server: page rendering, form validation keeping input, cross-origin rejection,
+  identity requirement, issue -> job -> redacted log -> push, skip/failure
+  paths, remove, DNS credentials in the config file (mask/keep/clear/import),
+  log tail/filter/download, schedule save, notify test, healthz.
+- Browser checks over the Chrome DevTools Protocol confirmed Bootstrap is
+  applied, no horizontal overflow at 1440 px, the provider filter narrows 169
+  options, a cancelled confirm prevents submission, a queued job page polls its
+  status endpoint, and there are no console errors.
+- The installer was run in user mode on the reference host (twice, to check
+  idempotency): config left untouched on the second run, service active,
+  loopback `GET /` 403 without the identity header and 200 with it, the proxy
+  answered 302 to the login page, and a not-due renewal under the unit recorded
+  `skipped` (exit 2) with its JSON record and log under the state directory.
+- Editing through the live UI was checked against the real config file: saving
+  DNS credentials, deleting them, saving the schedule and saving the push
+  settings all rewrote the file in place with mode 0600 while every comment
+  stayed; the masked tail was the only credential material on the page.
+- Root mode was rendered with `--root --dry-run` (config `/etc/acme-webui`,
+  state `/var/lib/acme-webui`, system unit) and both unit templates pass
+  `systemd-analyze verify`; a real root install was not performed on this host
+  because it has no root acme.sh installation.
+
+## 9. Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| 403 "no authenticated identity" | Caddy has no `forward_auth` for this host, or `auth.identity_header` does not match what it injects |
+| 403 "no authenticated identity" | the proxy has no `forward_auth` for this host, or `auth.identity_header` does not match what it injects |
 | 403 "cross-origin request" | the public URL is missing from `auth.allowed_origins`, or you POSTed with curl without an `Origin` header |
-| `acme.sh --list failed` | `acme.home`/`acme.command` wrong, or the unit cannot execute acme.sh |
+| `config ...: field ... not found` | a typo in the config file fails at startup by design; fix or remove the key |
+| `permission denied` on the config | it must be mode 0600 and owned by the service user |
+| 'acme.sh --list failed' | `acme.home`/`acme.command` wrong, or the unit cannot execute acme.sh |
 | Issue job fails with DNS errors | the hook name is right but its credentials are missing/wrong; see the job log and the DNS API page |
 | Renewal says `skipped` forever | that is acme.sh's "not due" answer; check `Le_NextRenewTime` on the certificate page |
 | No push arrives | Notifications page history: `disabled` means the switch or topic is empty, `failed` carries the ntfy response |
-| Logs page says file not found | `scripts/enable-acme-log.sh enable` |
-| Unit exits with `226/NAMESPACE` | a `ReadWritePaths`/`StateDirectory` path is missing; re-run `make install` |
-| Service restarts in a loop | `journalctl --user -u acme-webui`; a bad config key fails at startup by design |
+| Logs page says file not found | `scripts/enable-acme-log.sh enable` (or run the installer again) |
+| Service restarts in a loop | `journalctl --user -u acme-webui` (user) or `journalctl -u acme-webui` (root) |
+| Unit fails with `226/NAMESPACE` | a `ReadWritePaths` path is missing; re-run the installer |
 
-## 9. Maintenance
+## 10. Maintenance
 
 ```sh
 make check                 # before every change
 make build                 # after pulling
-make install               # re-render the unit, restart the service
-scripts/install-caddy-snippet.sh install   # after editing the Caddy block
+./scripts/install.sh       # re-render the unit, restart the service
 ```
 
-Bootstrap is vendored (`web/static/vendor/`, 5.3.9, sha256 in the commit
-message): refresh it with a plain download from jsDelivr and run `make check`
-again. The panel has no runtime dependencies beyond the binary, the config and
-`~/.acme.sh`.
+Bootstrap is vendored (`web/static/vendor/`, 5.3.9): refresh it with a plain
+download from jsDelivr and run `make check` again. After a `go.mod` change run
+`scripts/generate-third-party-notices.sh`. The panel has no runtime
+dependencies beyond the binary, the config file and `~/.acme.sh`.

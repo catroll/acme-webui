@@ -10,16 +10,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"acme-webui/internal/acme"
-	"acme-webui/internal/secrets"
-	"acme-webui/internal/settings"
-	"acme-webui/internal/store"
+	"acme-webui/internal/config"
+	"acme-webui/internal/history"
 )
 
 // Kind values.
@@ -48,18 +46,17 @@ type Request struct {
 }
 
 type task struct {
-	job   store.Job
+	job   history.Job
 	issue *acme.IssueRequest
 }
 
 // Runner owns the queue and the worker.
 type Runner struct {
-	store    *store.Store
+	hist     *history.Store
 	client   *acme.Client
-	secrets  *secrets.Store
-	settings *settings.Service
+	cfg      *config.Manager
 	notifier *Notifier
-	logDir   string
+	dir      string
 	logger   *slog.Logger
 
 	queue chan task
@@ -68,21 +65,15 @@ type Runner struct {
 	stop  chan struct{}
 }
 
-// NewRunner builds a runner. logDir receives one file per job.
-func NewRunner(st *store.Store, client *acme.Client, sec *secrets.Store, set *settings.Service, notifier *Notifier, logDir string, logger *slog.Logger) (*Runner, error) {
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
+// NewRunner builds a runner. Job logs go to <history>/logs.
+func NewRunner(hist *history.Store, client *acme.Client, cfg *config.Manager, notifier *Notifier, logger *slog.Logger) (*Runner, error) {
+	if err := os.MkdirAll(hist.LogDir(), 0o700); err != nil {
 		return nil, err
 	}
 	return &Runner{
-		store:    st,
-		client:   client,
-		secrets:  sec,
-		settings: set,
-		notifier: notifier,
-		logDir:   logDir,
-		logger:   logger,
-		queue:    make(chan task, 64),
-		stop:     make(chan struct{}),
+		hist: hist, client: client, cfg: cfg, notifier: notifier,
+		dir: hist.Dir(), logger: logger,
+		queue: make(chan task, 64), stop: make(chan struct{}),
 	}, nil
 }
 
@@ -94,8 +85,7 @@ func (r *Runner) Start() {
 	})
 }
 
-// Stop asks the worker to finish the current job and exit. Queued jobs stay
-// queued and are marked failed on the next start.
+// Stop asks the worker to finish the current job and exit.
 func (r *Runner) Stop() {
 	close(r.stop)
 	r.wg.Wait()
@@ -114,16 +104,16 @@ func (r *Runner) loop() {
 }
 
 // Submit enqueues one job and returns it.
-func (r *Runner) Submit(ctx context.Context, req Request) (store.Job, error) {
+func (r *Runner) Submit(ctx context.Context, req Request) (history.Job, error) {
 	kind := req.Kind
 	if kind == "" {
 		kind = KindRenewCert
 	}
 	if (kind == KindRenewCert || kind == KindRemove) && req.Domain == "" {
-		return store.Job{}, errors.New(kind + " needs a domain")
+		return history.Job{}, errors.New(kind + " needs a domain")
 	}
 	if kind == KindIssue && (req.Issue == nil || req.Issue.Domain == "") {
-		return store.Job{}, errors.New("issue needs a request")
+		return history.Job{}, errors.New("issue needs a request")
 	}
 	domain := req.Domain
 	if kind == KindIssue {
@@ -133,7 +123,7 @@ func (r *Runner) Submit(ctx context.Context, req Request) (store.Job, error) {
 	if trigger == "" {
 		trigger = TriggerManual
 	}
-	job, err := r.store.CreateJob(ctx, store.Job{
+	job, err := r.hist.Create(history.Job{
 		Kind: kind, Trigger: trigger, Actor: req.Actor, Domain: domain,
 		ECC: req.ECC, Force: req.Force,
 	})
@@ -143,22 +133,20 @@ func (r *Runner) Submit(ctx context.Context, req Request) (store.Job, error) {
 	select {
 	case r.queue <- task{job: job, issue: req.Issue}:
 	default:
-		_ = r.store.FinishJob(context.Background(), job.ID, store.StatusFailed, -1, "queue is full")
+		_, _ = r.hist.Finish(job.ID, history.StatusFailed, -1, "queue is full")
 		return job, errors.New("job queue is full, retry later")
 	}
 	r.logger.Info("job queued", "job", job.ID, "kind", kind, "domain", domain, "trigger", trigger, "actor", req.Actor)
 	return job, nil
 }
 
-// SubmitRenewAll enqueues one renewal job per certificate and returns the
-// created jobs. acme.sh decides per certificate whether it is due; a not-yet-
-// due certificate ends as "skipped" instead of being forced.
-func (r *Runner) SubmitRenewAll(ctx context.Context, trigger, actor string, force bool) ([]store.Job, error) {
+// SubmitRenewAll enqueues one renewal job per certificate and returns them.
+func (r *Runner) SubmitRenewAll(ctx context.Context, trigger, actor string, force bool) ([]history.Job, error) {
 	certs, err := r.client.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	jobs := make([]store.Job, 0, len(certs))
+	jobs := make([]history.Job, 0, len(certs))
 	for _, cert := range certs {
 		job, err := r.Submit(ctx, Request{
 			Kind: KindRenewCert, Trigger: trigger, Actor: actor,
@@ -175,12 +163,12 @@ func (r *Runner) SubmitRenewAll(ctx context.Context, trigger, actor string, forc
 func (r *Runner) execute(t task) {
 	ctx := context.Background()
 	job := t.job
-	logPath := filepath.Join(r.logDir, fmt.Sprintf("job-%06d.log", job.ID))
+	logPath := r.hist.LogPath(job.ID)
 
 	header := fmt.Sprintf("# acme-webui job %d\n# kind: %s\ntrigger: %s\nactor: %s\ndomain: %s\necc: %t\nforce: %t\nstarted: %s\n\n",
 		job.ID, job.Kind, job.Trigger, job.Actor, job.Domain, job.ECC, job.Force, time.Now().Format(time.RFC3339))
 
-	if err := r.store.StartJob(ctx, job.ID, logPath); err != nil {
+	if _, err := r.hist.Start(job.ID, logPath); err != nil {
 		r.logger.Error("cannot start job", "job", job.ID, "err", err)
 		return
 	}
@@ -189,10 +177,12 @@ func (r *Runner) execute(t task) {
 	switch job.Kind {
 	case KindIssue:
 		req := *t.issue
-		req.Env = append(req.Env, r.secrets.Env(req.DNSHook)...)
+		if provider, ok := r.cfg.Current().DNSProviderByHook(req.DNSHook); ok {
+			req.Env = append(req.Env, provider.CredentialEnv()...)
+		}
 		result = r.client.Issue(ctx, req)
 	case KindRenewCert:
-		env := r.secrets.Env("dns_" + r.hookFromConf(ctx, job.Domain, job.ECC))
+		env := r.providerEnv(job.Domain, job.ECC)
 		if len(env) == 0 {
 			env = nil
 		}
@@ -203,7 +193,7 @@ func (r *Runner) execute(t task) {
 		result = acme.Result{Err: fmt.Errorf("unknown job kind %q", job.Kind), ExitCode: -1}
 	}
 
-	redacted := secrets.Redact(result.Output, r.secretValues())
+	redacted := redactSecrets(result.Output, r.secretValues())
 	body := header + "$ acme.sh " + strings.Join(result.Args, " ") + "\n\n" + redacted + "\n"
 	if result.Err != nil {
 		body += "\nerror: " + result.Err.Error() + "\n"
@@ -213,58 +203,72 @@ func (r *Runner) execute(t task) {
 		r.logger.Error("cannot write job log", "job", job.ID, "err", err)
 	}
 
-	status := store.StatusSuccess
+	status := history.StatusSuccess
 	switch {
 	case result.Err != nil || result.ExitCode < 0:
-		status = store.StatusFailed
+		status = history.StatusFailed
 	case result.ExitCode == 0:
-		status = store.StatusSuccess
+		status = history.StatusSuccess
 	case result.Skipped:
-		status = store.StatusSkipped
+		status = history.StatusSkipped
 	default:
-		status = store.StatusFailed
+		status = history.StatusFailed
 	}
 
 	summary, cert := r.summarize(ctx, job, status, result)
-	if err := r.store.FinishJob(ctx, job.ID, status, result.ExitCode, summary); err != nil {
+	finished, err := r.hist.Finish(job.ID, status, result.ExitCode, summary)
+	if err != nil {
 		r.logger.Error("cannot finish job", "job", job.ID, "err", err)
 	}
 
-	job.Status = status
-	job.ExitCode = result.ExitCode
-	job.Summary = summary
 	if r.notifier != nil {
-		r.notifier.JobFinished(ctx, job, cert)
+		r.notifier.JobFinished(ctx, finished, cert)
 	}
 	r.logger.Info("job finished", "job", job.ID, "kind", job.Kind, "domain", job.Domain,
 		"status", status, "exit", result.ExitCode, "duration_ms", result.Duration.Milliseconds())
 }
 
-// hookFromConf returns the DNS hook a certificate was issued with, so the
-// credentials stored in the panel are applied on renewal too. acme.sh also
-// keeps them in account.conf; passing them again is harmless and keeps the
-// panel's copy authoritative.
-func (r *Runner) hookFromConf(ctx context.Context, domain string, ecc bool) string {
+// providerEnv returns the credentials of the DNS hook a certificate was issued
+// with, so the panel's copy is applied on renewal as well.
+func (r *Runner) providerEnv(domain string, ecc bool) []string {
 	conf, err := r.client.Conf(domain, ecc)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return strings.TrimPrefix(conf["Le_Webroot"], "dns_")
+	hook := strings.TrimPrefix(conf["Le_Webroot"], "dns_")
+	provider, ok := r.cfg.Current().DNSProviderByHook("dns_" + hook)
+	if !ok {
+		return nil
+	}
+	return provider.CredentialEnv()
 }
 
 func (r *Runner) secretValues() []string {
 	var out []string
-	providers, err := r.store.ListProviders(context.Background())
-	if err == nil {
-		for _, p := range providers {
-			out = append(out, r.secrets.Values(p.Hook)...)
+	current := r.cfg.Current()
+	for _, p := range current.DNSProviders {
+		for _, v := range p.Credentials {
+			if len(v) >= 4 {
+				out = append(out, v)
+			}
 		}
 	}
-	out = append(out, r.secrets.Values(settings.NtfySecretName)...)
+	if len(current.Notify.Ntfy.Token) >= 4 {
+		out = append(out, current.Notify.Ntfy.Token)
+	}
 	return out
 }
 
-func (r *Runner) summarize(ctx context.Context, job store.Job, status string, result acme.Result) (string, *acme.Cert) {
+func redactSecrets(s string, values []string) string {
+	for _, v := range values {
+		if len(v) >= 4 {
+			s = strings.ReplaceAll(s, v, "***")
+		}
+	}
+	return s
+}
+
+func (r *Runner) summarize(ctx context.Context, job history.Job, status string, result acme.Result) (string, *acme.Cert) {
 	var cert *acme.Cert
 	if job.Domain != "" {
 		if c, err := r.client.Find(ctx, job.Domain, job.ECC); err == nil {
@@ -272,23 +276,22 @@ func (r *Runner) summarize(ctx context.Context, job store.Job, status string, re
 		}
 	}
 	if job.Kind == KindRemove {
-		if status == store.StatusSuccess {
+		if status == history.StatusSuccess {
 			return "removed from acme.sh (files kept on disk)", nil
 		}
 		return "remove failed", nil
 	}
 	switch {
-	case status == store.StatusSkipped:
+	case status == history.StatusSkipped:
 		if cert != nil && !cert.RenewAt.IsZero() {
 			return "not due; next renewal " + cert.RenewAt.Local().Format("2006-01-02 15:04") + " (" + strconv.Itoa(cert.DaysLeft(time.Now())) + " days of validity left)", cert
 		}
 		return "not due for renewal", cert
-	case status == store.StatusSuccess && cert != nil && !cert.NotAfter.IsZero():
+	case status == history.StatusSuccess && cert != nil && !cert.NotAfter.IsZero():
 		return "valid until " + cert.NotAfter.Local().Format("2006-01-02") + " (" + strconv.Itoa(cert.DaysLeft(time.Now())) + " days)", cert
-	case status == store.StatusSuccess:
+	case status == history.StatusSuccess:
 		return "completed", cert
 	}
-	// Failure: surface the last meaningful output line.
 	lines := strings.Split(strings.TrimSpace(result.Output), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])

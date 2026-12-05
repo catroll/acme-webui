@@ -5,13 +5,13 @@
       <div class="card-header">Configured providers</div>
       <div class="table-responsive">
         <table class="table align-middle mb-0">
-          <thead><tr><th>Provider</th><th>Credentials</th><th>acme.sh account.conf</th><th>Updated</th><th class="text-end">Actions</th></tr></thead>
+          <thead><tr><th>Provider</th><th>Credentials</th><th>acme.sh account.conf</th><th class="text-end">Actions</th></tr></thead>
           <tbody>
           {{range .Providers}}
             <tr>
               <td>
                 <a class="fw-semibold font-monospace" href="/dns?hook={{.Hook}}">{{.Hook}}</a>
-                <div class="small text-body-secondary">{{if .HookFound}}{{.Hook.Title}}{{else}}hook script missing{{end}}</div>
+                <div class="small text-body-secondary">{{if .HookFound}}{{.Title}}{{else}}hook script missing{{end}}</div>
                 {{if .Note}}<div class="small text-body-secondary">{{.Note}}</div>{{end}}
               </td>
               <td>
@@ -21,12 +21,11 @@
               <td>
                 {{if .InAccount}}<span class="badge text-bg-success">present</span>{{else}}<span class="badge text-bg-secondary">absent</span>{{end}}
               </td>
-              <td class="small">{{ago .UpdatedAt}}</td>
               <td class="text-end text-nowrap">
                 <a class="btn btn-sm btn-outline-secondary" href="/dns?hook={{.Hook}}">Edit</a>
                 <form method="post" action="/dns/{{.Hook}}/import" class="d-inline">
                   <button class="btn btn-sm btn-outline-primary" type="submit"
-                          data-confirm="Copy the {{.Hook}} credentials found in acme.sh account.conf into the panel store?">Import</button>
+                          data-confirm="Copy the {{.Hook}} credentials found in acme.sh account.conf into the config file?">Import</button>
                 </form>
                 <form method="post" action="/dns/{{.Hook}}/delete" class="d-inline"
                       data-confirm="Delete the stored credentials for {{.Hook}}?">
@@ -35,7 +34,7 @@
               </td>
             </tr>
           {{else}}
-            <tr><td colspan="5">{{template "empty" "No DNS provider is managed here yet. Providers already configured in acme.sh account.conf still work."}}</td></tr>
+            <tr><td colspan="4">{{template "empty" "No DNS provider is managed here yet. Providers already configured in acme.sh account.conf still work."}}</td></tr>
           {{end}}
           </tbody>
         </table>
@@ -117,9 +116,9 @@
     <div class="card mb-4">
       <div class="card-header">How credentials are used</div>
       <div class="card-body small text-body-secondary">
-        <p>Credentials are written to <code>{{.DataDir}}/secrets/&lt;hook&gt;.env</code> with mode 0600 and passed to
-        acme.sh as environment variables on issue and renewal. The panel never prints a value back: the form shows a
-        masked tail and an empty field keeps the current value.</p>
+        <p>Credentials are written to <code>{{.ConfigPath}}</code> (mode 0600) and passed to acme.sh as environment
+        variables on issue and renewal. The panel never prints a value back: the form shows a masked tail and an
+        empty field keeps the current value.</p>
         <p class="mb-0">acme.sh also keeps its own copy in <code>account.conf</code> after a successful run. Both are
         fine; the panel's copy wins for jobs started from here, and <em>Import</em> copies the acme.sh values into the
         panel so one place can be rotated.</p>

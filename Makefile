@@ -6,8 +6,8 @@
 SHELL := /bin/bash
 BIN   := bin/acme-webui
 GO    ?= go
-CONFIG ?= acme-webui.yaml
-DATA   ?= .data
+CONFIG ?=
+STATE  ?= .data
 ADDR   ?=
 
 FLAGS := $(if $(CONFIG),-config $(CONFIG),) $(if $(ADDR),-listen $(ADDR),)
@@ -26,12 +26,12 @@ build: ## Compile the server binary to bin/acme-webui
 	source scripts/goenv.sh && $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) .
 
 .PHONY: run
-run: build ## Run the panel with the local config
-	./$(BIN) $(FLAGS)
+run: build ## Run the panel with the local config (state in ./.data)
+	ACME_WEBUI_STATE_DIR=$(STATE) ./$(BIN) $(FLAGS)
 
 .PHONY: dev
-dev: ## Run from source (no build step)
-	source scripts/goenv.sh && $(GO) run . $(FLAGS)
+dev: ## Run from source (no build step, state in ./.data)
+	source scripts/goenv.sh && ACME_WEBUI_STATE_DIR=$(STATE) $(GO) run . $(FLAGS)
 
 .PHONY: test
 test: ## Run the Go test suite
@@ -52,7 +52,7 @@ vet: ## Run go vet
 
 .PHONY: ascii-check
 ascii-check: ## Fail when a first-party file contains non-ASCII characters
-	@bad=$$(git ls-files -z | grep -zvE '^(web/static/vendor/|licenses/)' | xargs -0 grep -lP '[^\x00-\x7F]' 2>/dev/null || true); \
+	@bad=$$(git ls-files -z | grep -zvE '^(web/static/vendor/|licenses/)' | xargs -0 grep -IlP '[^\x00-\x7F]' 2>/dev/null || true); \
 	if [ -n "$$bad" ]; then \
 		echo "non-ASCII content in first-party files (vendor assets and third-party license texts are exempt):"; \
 		echo "$$bad"; \

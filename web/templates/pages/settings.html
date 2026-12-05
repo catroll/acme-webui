@@ -35,10 +35,7 @@
           {{if .InAppError}}<div class="alert alert-danger py-2 small mb-0">{{.InAppError}}</div>{{end}}
           <div class="d-flex flex-wrap gap-2 align-items-center">
             <button class="btn btn-primary" type="submit">Save schedule</button>
-            <form method="post" action="/settings/reset" class="d-inline"
-                  data-confirm="Remove the saved schedule and fall back to the YAML file?">
-              <button class="btn btn-sm btn-outline-secondary" type="submit">Reset to YAML</button>
-            </form>
+            <span class="small text-body-secondary">saved in <code>{{.ConfigPath}}</code></span>
           </div>
         </form>
         <hr>
@@ -92,11 +89,12 @@
     </div>
 
     <div class="card">
-      <div class="card-header">Data</div>
+      <div class="card-header">Files</div>
       <div class="card-body small text-body-secondary">
-        <p>Job history, DNS provider descriptors and the settings edited here live in SQLite under
-        <code>{{.DataDir}}/acme-webui.db</code>. Credentials live in <code>{{.DataDir}}/secrets/</code> (0600).
-        Certificates and their configuration are never copied: acme.sh owns <code>{{.AcmeHome}}</code>.</p>
+        <p>The panel has no database. Its only configuration is <code>{{.ConfigPath}}</code>
+        (mode 0600; this UI edits it in place), and job history lives as JSON files under
+        <code>{{.StateDir}}</code>. Certificates and their configuration are never copied:
+        acme.sh owns <code>{{.AcmeHome}}</code>.</p>
         <p class="mb-0">The acme.sh log is <code>{{.LogPath}}</code>; rotation keeps three copies and can also be
         run from the <a href="/logs">Logs</a> page.</p>
       </div>

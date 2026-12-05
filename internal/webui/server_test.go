@@ -6,13 +6,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"acme-webui/internal/config"
-	"acme-webui/internal/store"
+	"acme-webui/internal/history"
 )
 
 func TestPagesRender(t *testing.T) {
@@ -21,16 +20,16 @@ func TestPagesRender(t *testing.T) {
 		path     string
 		contains []string
 	}{
-		{"/", []string{"Overview", "old.example"}},
+		{"/", []string{"Overview", "old.example", "state dir"}},
 		{"/certs", []string{"Certificates", "New certificate", "dns_ali", "old.example"}},
 		{"/certs/old.example/rsa", []string{"old.example", "Le_Webroot", "Remove certificate", "fullchain.cer"}},
 		{"/certs/fresh.example/ecc", []string{"fresh.example", "www.fresh.example"}},
 		{"/jobs", []string{"Renewal jobs", "Start renewal check"}},
-		{"/dns", []string{"DNS API", "dns_ali", "How credentials are used"}},
+		{"/dns", []string{"DNS API", "dns_ali", "How credentials are used", h.config}},
 		{"/dns?hook=dns_ali", []string{"Ali_Key", "Ali_Secret", "Save credentials"}},
-		{"/notify", []string{"Push on rotation", "ntfy", "certs-test"}},
+		{"/notify", []string{"Push on rotation", "ntfy", "certs-test", h.config}},
 		{"/logs", []string{"acme.sh log"}},
-		{"/settings", []string{"Renewal schedule", "Access", "Runtime"}},
+		{"/settings", []string{"Renewal schedule", "Access", "Runtime", h.config, h.state}},
 	}
 	for _, tc := range cases {
 		resp, body := h.get(tc.path)
@@ -53,7 +52,7 @@ func TestCertNotFound(t *testing.T) {
 		t.Fatalf("status %d, want 404", resp.StatusCode)
 	}
 	if !strings.Contains(body, "certificate not found") {
-		t.Errorf("body does not explain the missing certificate: %s", body)
+		t.Errorf("body does not explain the missing certificate")
 	}
 }
 
@@ -64,12 +63,12 @@ func TestFileDownloadAndTraversal(t *testing.T) {
 		t.Fatalf("download status %d", resp.StatusCode)
 	}
 	if !strings.Contains(body, "BEGIN CERTIFICATE") {
-		t.Errorf("download body is not a certificate: %q", body[:min(60, len(body))])
+		t.Errorf("download body is not a certificate")
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "application/x-pem-file" {
 		t.Errorf("content type %q", ct)
 	}
-	for _, bad := range []string{"learning.d3v.cn.conf.bak", "../../etc/passwd", "..%2f..%2fetc%2fpasswd"} {
+	for _, bad := range []string{"account.conf", "../../etc/passwd", "..%2f..%2fetc%2fpasswd"} {
 		if _, err := h.client.FilePath("old.example", false, bad); err == nil {
 			t.Errorf("FilePath accepted %q", bad)
 		}
@@ -92,7 +91,7 @@ func TestCrossOriginRejected(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Errorf("same-origin Referer: status %d, want 303", resp.StatusCode)
 	}
-	if n, _ := h.store.CountJobs(t.Context(), "", "", ""); n != 1 {
+	if n := h.jobCount(); n != 1 {
 		t.Errorf("jobs created = %d, want 1 (only the same-origin request may submit)", n)
 	}
 }
@@ -132,7 +131,7 @@ func TestIssueValidationKeepsInput(t *testing.T) {
 	if !strings.Contains(body, "not a valid domain") {
 		t.Error("the validation message is missing")
 	}
-	if n, _ := h.store.CountJobs(t.Context(), "", "", ""); n != 0 {
+	if n := h.jobCount(); n != 0 {
 		t.Errorf("a job was created for an invalid form (%d)", n)
 	}
 }
@@ -153,14 +152,23 @@ func TestIssueRejectsBadKeyLengthAndHook(t *testing.T) {
 
 func TestIssueFlowSendsNotificationAndRedacts(t *testing.T) {
 	h := newHarness(t, nil)
-	// Store provider credentials so they can show up in the job log and have to
-	// be redacted.
 	resp, _ := h.post("/dns", url.Values{
 		"hook": {"dns_ali"}, "note": {"test"},
 		"cred_Ali_Key": {"super-secret-key"}, "cred_Ali_Secret": {"another-secret"},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("save dns status %d", resp.StatusCode)
+	}
+	// Credentials live in the single config file, mode 0600.
+	info, err := os.Stat(h.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("config mode = %v, want 0600", info.Mode().Perm())
+	}
+	if raw := readFile(t, h.config); !strings.Contains(raw, "super-secret-key") {
+		t.Errorf("config file does not hold the credential:\n%s", raw)
 	}
 
 	form := url.Values{
@@ -176,15 +184,14 @@ func TestIssueFlowSendsNotificationAndRedacts(t *testing.T) {
 		t.Fatalf("redirect to %q, want a job page", loc)
 	}
 	job := h.lastJob(t)
-	if job.Status != store.StatusSuccess {
+	if job.Status != history.StatusSuccess {
 		t.Fatalf("job status %s (%s)", job.Status, job.Summary)
 	}
 	if job.Domain != "new.example" || !job.ECC {
 		t.Errorf("job domain/key = %s/%t", job.Domain, job.ECC)
 	}
 
-	// The command line carries the chosen hook and both names.
-	calls := readFile(t, filepath.Join(h.dataDir, "calls.log"))
+	calls := readFile(t, filepath.Join(h.state, "calls.log"))
 	for _, want := range []string{"--issue", "--dns dns_ali", "-d new.example", "-d www.new.example", "--keylength ec-256"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("acme.sh was not called with %q:\n%s", want, calls)
@@ -206,8 +213,7 @@ func TestIssueFlowSendsNotificationAndRedacts(t *testing.T) {
 		t.Errorf("ntfy path %q", hit.Path)
 	}
 
-	// The job log exists, contains the output and redacts the stored secret.
-	job, _ = h.store.GetJob(t.Context(), job.ID)
+	job, _ = h.hist.Get(job.ID)
 	if job.LogPath == "" {
 		t.Fatal("job has no log path")
 	}
@@ -219,16 +225,15 @@ func TestIssueFlowSendsNotificationAndRedacts(t *testing.T) {
 		t.Error("job log does not show the redacted value")
 	}
 	if !strings.Contains(logText, "Cert success.") {
-		t.Errorf("job log is missing acme.sh output:\n%s", logText)
+		t.Errorf("job log is missing acme.sh output")
 	}
 
-	// The notification is recorded for the UI.
-	list, err := h.store.ListNotifications(t.Context(), 10)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("notifications = %d (%v)", len(list), err)
+	rows, err := h.hist.Notifications(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("notifications = %d (%v)", len(rows), err)
 	}
-	if list[0].Status != "sent" || list[0].Event != "issued" {
-		t.Errorf("notification row = %+v", list[0])
+	if rows[0].Status != "sent" || rows[0].Event != "issued" {
+		t.Errorf("notification row = %+v", rows[0])
 	}
 }
 
@@ -239,7 +244,7 @@ func TestRenewSkippedAndOnSkipped(t *testing.T) {
 		t.Fatalf("renew status %d", resp.StatusCode)
 	}
 	job := h.lastJob(t)
-	if job.Status != store.StatusSkipped {
+	if job.Status != history.StatusSkipped {
 		t.Fatalf("job status %s, want skipped (%s)", job.Status, job.Summary)
 	}
 	if job.ExitCode != 2 {
@@ -252,13 +257,13 @@ func TestRenewSkippedAndOnSkipped(t *testing.T) {
 	if hits := h.notify.list(); len(hits) != 0 {
 		t.Errorf("a skipped renewal pushed a message by default: %+v", hits)
 	}
-	if rows, _ := h.store.ListNotifications(t.Context(), 10); len(rows) != 0 {
+	if rows, _ := h.hist.Notifications(10); len(rows) != 0 {
 		t.Errorf("notification rows for a skipped run: %+v", rows)
 	}
 
 	// Turning "also push skipped" on changes that.
 	if resp, _ := h.post("/notify", url.Values{
-		"enabled": {"on"}, "base_url": {h.cfg.Notify.Ntfy.BaseURL}, "topic": {"certs-test"},
+		"enabled": {"on"}, "base_url": {h.cfg.Current().Notify.Ntfy.BaseURL}, "topic": {"certs-test"},
 		"priority": {"default"}, "on_skipped": {"on"},
 	}); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("save notify status %d", resp.StatusCode)
@@ -279,7 +284,7 @@ func TestRenewFailureIsPushedHighPriority(t *testing.T) {
 		t.Fatalf("renew status %d", resp.StatusCode)
 	}
 	job := h.lastJob(t)
-	if job.Status != store.StatusFailed {
+	if job.Status != history.StatusFailed {
 		t.Fatalf("job status %s, want failed", job.Status)
 	}
 	if !strings.Contains(job.Summary, "InvalidAccessKeyId") {
@@ -301,7 +306,7 @@ func TestRemoveFlow(t *testing.T) {
 		t.Fatalf("remove status %d", resp.StatusCode)
 	}
 	job := h.lastJob(t)
-	if job.Kind != "remove" || job.Status != store.StatusSuccess {
+	if job.Kind != "remove" || job.Status != history.StatusSuccess {
 		t.Fatalf("job = %+v", job)
 	}
 	if !strings.Contains(job.Summary, "removed") {
@@ -311,17 +316,15 @@ func TestRemoveFlow(t *testing.T) {
 	if hits := h.notify.list(); len(hits) != 0 {
 		t.Errorf("removing a certificate pushed a message: %+v", hits)
 	}
-	// Wrong confirmation is refused without starting a job.
-	before, _ := h.store.CountJobs(t.Context(), "", "", "")
+	before := h.jobCount()
 	resp, _ = h.post("/certs/fresh.example/ecc/remove", url.Values{"confirm": {"wrong"}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	after, _ := h.store.CountJobs(t.Context(), "", "", "")
-	if after != before {
+	if after := h.jobCount(); after != before {
 		t.Error("a job started despite the wrong confirmation")
 	}
-	calls := readFile(t, filepath.Join(h.dataDir, "calls.log"))
+	calls := readFile(t, filepath.Join(h.state, "calls.log"))
 	if !strings.Contains(calls, "--remove -d old.example") {
 		t.Errorf("--remove was not called: %s", calls)
 	}
@@ -368,16 +371,9 @@ func TestDNSCredentialsStoredMasked(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	path := filepath.Join(h.dataDir, "secrets", "dns_ali.env")
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("secret file mode %v, want 0600", info.Mode().Perm())
-	}
-	if data := readFile(t, path); !strings.Contains(data, "Ali_Key=AIzaSyTOPSECRET") {
-		t.Errorf("secret file content: %q", data)
+	raw := readFile(t, h.config)
+	if !strings.Contains(raw, "AIzaSyTOPSECRET") {
+		t.Errorf("config does not hold the credential:\n%s", raw)
 	}
 	_, body := h.get("/dns")
 	if strings.Contains(body, "AIzaSyTOPSECRET") {
@@ -386,8 +382,8 @@ func TestDNSCredentialsStoredMasked(t *testing.T) {
 	if !strings.Contains(body, "****CRET") {
 		t.Error("the DNS page does not show the masked tail")
 	}
-	providers, _ := h.store.ListProviders(t.Context())
-	if len(providers) != 1 || len(providers[0].Keys) != 2 || providers[0].Note != "primary account" {
+	providers := h.cfg.Current().DNSProviders
+	if len(providers) != 1 || len(providers[0].Credentials) != 2 || providers[0].Note != "primary account" {
 		t.Errorf("providers = %+v", providers)
 	}
 
@@ -395,14 +391,14 @@ func TestDNSCredentialsStoredMasked(t *testing.T) {
 	if resp, _ := h.post("/dns", url.Values{"hook": {"dns_ali"}, "cred_Ali_Key": {""}}); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if keys := h.secrets.Keys("dns_ali"); len(keys) != 2 {
-		t.Errorf("keys after blank save = %v", keys)
+	if keys := len(h.cfg.Current().DNSProviders[0].Credentials); keys != 2 {
+		t.Errorf("credentials after blank save = %d", keys)
 	}
 	if resp, _ := h.post("/dns", url.Values{"hook": {"dns_ali"}, "clear": {"on"}}); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if keys := h.secrets.Keys("dns_ali"); len(keys) != 0 {
-		t.Errorf("keys after clear = %v", keys)
+	if keys := len(h.cfg.Current().DNSProviders[0].Credentials); keys != 0 {
+		t.Errorf("credentials after clear = %d", keys)
 	}
 }
 
@@ -413,9 +409,9 @@ func TestDNSImportFromAccountConf(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	values, err := h.secrets.Get("dns_ali")
-	if err != nil || values["Ali_Key"] != "imported-key" || values["Ali_Secret"] != "imported-secret" {
-		t.Errorf("imported values = %v (%v)", values, err)
+	provider, ok := h.cfg.Current().DNSProviderByHook("dns_ali")
+	if !ok || provider.Credentials["Ali_Key"] != "imported-key" || provider.Credentials["Ali_Secret"] != "imported-secret" {
+		t.Errorf("imported provider = %+v", provider)
 	}
 }
 
@@ -426,11 +422,11 @@ func TestLogsPageTailAndFilter(t *testing.T) {
 		"[Sat Dec  5 21:10:01 CST 2026] Renew: 'fresh.example'",
 		"[Sat Dec  5 21:10:02 CST 2026] dns_ali: InvalidAccessKeyId.NotFound",
 	}, "\n") + "\n"
-	writeFile(t, h.cfg.ACME.LogFile, content, 0o600)
+	writeFile(t, h.cfg.Current().ACME.LogFile, content, 0o600)
 
 	_, body := h.get("/logs?lines=2")
 	if !strings.Contains(body, "InvalidAccessKeyId") || !strings.Contains(body, "fresh.example") {
-		t.Errorf("tail is missing the last two lines:\n%s", body)
+		t.Error("tail is missing the last two lines")
 	}
 	if strings.Contains(body, "Renew: 'old.example'") {
 		t.Error("tail kept a line outside the last two")
@@ -449,28 +445,73 @@ func TestLogsPageTailAndFilter(t *testing.T) {
 	}
 }
 
-func TestScheduleSaveAndReset(t *testing.T) {
+func TestScheduleSave(t *testing.T) {
 	h := newHarness(t, nil)
 	resp, _ := h.post("/settings", url.Values{"enabled": {"on"}, "cron": {"*/5 * * * *"}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if v, err := h.store.GetSetting(t.Context(), "schedule.cron"); err != nil || v != "*/5 * * * *" {
-		t.Errorf("saved cron = %q (%v)", v, err)
+	current := h.cfg.Current()
+	if !current.Schedule.EnabledBool() || current.Schedule.Cron != "*/5 * * * *" {
+		t.Errorf("schedule = %+v", current.Schedule)
 	}
+	if raw := readFile(t, h.config); !strings.Contains(raw, "*/5 * * * *") {
+		t.Errorf("the config file was not updated:\n%s", raw)
+	}
+	// An invalid cron changes nothing.
 	resp, _ = h.post("/settings", url.Values{"cron": {"not a cron"}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if v, _ := h.store.GetSetting(t.Context(), "schedule.cron"); v != "*/5 * * * *" {
-		t.Errorf("an invalid cron replaced the saved value: %q", v)
+	if got := h.cfg.Current().Schedule.Cron; got != "*/5 * * * *" {
+		t.Errorf("invalid cron replaced the value: %q", got)
 	}
-	resp, _ = h.post("/settings/reset", url.Values{})
+	if raw := readFile(t, h.config); strings.Contains(raw, "not a cron") {
+		t.Error("the invalid cron reached the file")
+	}
+}
+
+func TestNotifyTestRecordsPush(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, _ := h.post("/notify/test", url.Values{})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if _, err := h.store.GetSetting(t.Context(), "schedule.cron"); err == nil {
-		t.Error("reset left the cron override behind")
+	hits := h.waitNotifications(1)
+	if !strings.Contains(hits[0].Title, "test notification") {
+		t.Errorf("title %q", hits[0].Title)
+	}
+	rows, _ := h.hist.Notifications(10)
+	if len(rows) != 1 || rows[0].Event != "test" || rows[0].Status != "sent" {
+		t.Errorf("rows = %+v", rows)
+	}
+}
+
+func TestNotifySaveWritesConfig(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, _ := h.post("/notify", url.Values{
+		"enabled": {"on"}, "base_url": {"https://ntfy.example"},
+		"topic": {"new-topic"}, "priority": {"high"}, "token": {"tok-value"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	current := h.cfg.Current()
+	if !current.Notify.NotifyEnabled() || current.Notify.Ntfy.Topic != "new-topic" ||
+		current.Notify.Ntfy.Token != "tok-value" || current.Notify.Ntfy.Priority != "high" {
+		t.Errorf("notify = %+v", current.Notify)
+	}
+	raw := readFile(t, h.config)
+	if !strings.Contains(raw, "new-topic") || !strings.Contains(raw, "tok-value") {
+		t.Errorf("config file not updated:\n%s", raw)
+	}
+	// Clearing the token disables notifications.
+	if resp, _ := h.post("/notify/token/clear", url.Values{}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("clear status %d", resp.StatusCode)
+	}
+	current = h.cfg.Current()
+	if current.Notify.Ntfy.Token != "" || current.Notify.NotifyEnabled() {
+		t.Errorf("token not cleared: %+v", current.Notify)
 	}
 }
 
@@ -493,47 +534,13 @@ func TestHealthz(t *testing.T) {
 	if payload.Status != "ok" || len(payload.Checks) < 3 {
 		t.Errorf("payload %+v", payload)
 	}
-}
-
-// --- helpers ---------------------------------------------------------------
-
-func (h *harness) lastJob(t *testing.T) store.Job {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		jobs, err := h.store.RecentJobs(t.Context(), 1)
-		if err != nil {
-			t.Fatal(err)
+	found := false
+	for _, c := range payload.Checks {
+		if c.Name == "state dir" && c.OK {
+			found = true
 		}
-		if len(jobs) == 1 && jobs[0].Finished() {
-			return jobs[0]
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("no job finished")
-	return store.Job{}
-}
-
-func (h *harness) waitNotifications(n int) []notifyHit {
-	h.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if hits := h.notify.list(); len(hits) >= n {
-			return hits
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !found {
+		t.Errorf("state dir check missing: %+v", payload.Checks)
 	}
-	h.t.Fatalf("expected %d notification(s), got %d", n, len(h.notify.list()))
-	return nil
 }
-
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
-func itoa64(v int64) string { return strconv.FormatInt(v, 10) }

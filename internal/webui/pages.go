@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"acme-webui/internal/acme"
+	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
 	"acme-webui/internal/scheduler"
-	"acme-webui/internal/store"
 )
 
 type healthItem struct {
@@ -31,8 +31,8 @@ type dashboardView struct {
 	NextRun        time.Time
 	NextRunSource  string
 	HostCron       []scheduler.HostCronEntry
-	RecentJobs     []store.Job
-	Notifications  []store.Notification
+	RecentJobs     []history.Job
+	Notifications  []history.Notification
 	AcmeVersion    string
 	LogSize        int64
 	LogMod         time.Time
@@ -40,11 +40,15 @@ type dashboardView struct {
 	NotifyEnabled  bool
 	NtfyTopic      string
 	IdentityHeader string
+	ConfigPath     string
+	StateDir       string
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	view := dashboardView{basePage: s.base(r, "Overview", "dashboard")}
+	current := s.cfg.Current()
+	view := dashboardView{basePage: s.base(r, "Overview", "dashboard"),
+		ConfigPath: s.cfg.Path(), StateDir: current.StateDir}
 
 	certs, err := s.client.List(ctx)
 	if err != nil {
@@ -52,6 +56,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	view.Certs = certs
 	for _, c := range certs {
 		switch {
 		case c.Expired(now):
@@ -61,15 +66,14 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			view.DueSoon++
 		}
 	}
-	view.Certs = certs
 
-	view.RecentJobs, _ = s.store.RecentJobs(ctx, 8)
-	view.Notifications, _ = s.store.ListNotifications(ctx, 5)
+	view.RecentJobs, _ = s.hist.Recent(8)
+	view.Notifications, _ = s.hist.Notifications(5)
 	view.AcmeVersion = s.client.Version(ctx)
 	view.HostCron = s.hostCronFn(now, time.Local)
-	view.IdentityHeader = s.cfg.Auth.IdentityHeader
+	view.IdentityHeader = current.Auth.IdentityHeader
 
-	if st, err := os.Stat(s.cfg.ACME.LogFile); err == nil {
+	if st, err := os.Stat(current.ACME.LogFile); err == nil {
 		view.LogSize, view.LogMod = st.Size(), st.ModTime()
 	}
 
@@ -83,16 +87,20 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if eff, err := s.settings.Get(ctx); err == nil {
-		view.NotifyEnabled, view.NtfyTopic = eff.NotifyEnabled, eff.NtfyTopic
-	}
+	view.NotifyEnabled = current.Notify.NotifyEnabled()
+	view.NtfyTopic = current.Notify.Ntfy.Topic
 
+	stateOK := false
+	if info, err := os.Stat(current.StateDir); err == nil && info.IsDir() {
+		stateOK = true
+	}
 	view.Health = []healthItem{
-		{Name: "acme.sh", OK: fileExists(s.cfg.ACME.CommandPath()), Value: view.AcmeVersion},
-		{Name: "acme home", OK: dirExists(s.cfg.ACME.Home), Value: s.cfg.ACME.Home},
+		{Name: "acme.sh", OK: fileExists(current.ACME.CommandPath()), Value: view.AcmeVersion},
+		{Name: "acme home", OK: dirExists(current.ACME.Home), Value: current.ACME.Home},
 		{Name: "acme log", OK: view.LogSize > 0, Value: acme.HumanSize(view.LogSize)},
-		{Name: "database", OK: s.store.Ping(ctx) == nil, Value: "sqlite"},
-		{Name: "proxy identity", OK: view.IdentityHeader != "" || !s.cfg.Auth.RequireIdentity(),
+		{Name: "state dir", OK: stateOK, Value: current.StateDir},
+		{Name: "config", OK: fileExists(s.cfg.Path()), Value: s.cfg.Path()},
+		{Name: "proxy identity", OK: view.IdentityHeader != "" || !current.Auth.RequireIdentity(),
 			Value: identityHealth(view.IdentityHeader)},
 		{Name: "push", OK: view.NotifyEnabled, Value: notifyHealth(view.NotifyEnabled, view.NtfyTopic)},
 		{Name: "scheduler", OK: true, Value: scheduleHealth(view.Schedule)},
@@ -143,16 +151,18 @@ type certsView struct {
 }
 
 func (s *Server) certsPage(w http.ResponseWriter, r *http.Request) {
+	current := s.cfg.Current()
 	s.renderCerts(w, r, http.StatusOK, issueForm{
-		KeyLength: s.cfg.ACME.DefaultKeyLength,
-		Server:    s.cfg.ACME.DefaultCA,
+		KeyLength: current.ACME.DefaultKeyLength,
+		Server:    current.ACME.DefaultCA,
 	}, "")
 }
 
 func (s *Server) renderCerts(w http.ResponseWriter, r *http.Request, status int, form issueForm, message string) {
 	ctx := r.Context()
+	current := s.cfg.Current()
 	view := certsView{basePage: s.base(r, "Certificates", "certs"), Form: form,
-		DefaultKey: s.cfg.ACME.DefaultKeyLength, DefaultCA: s.cfg.ACME.DefaultCA}
+		DefaultKey: current.ACME.DefaultKeyLength, DefaultCA: current.ACME.DefaultCA}
 
 	certs, err := s.client.List(ctx)
 	if err != nil {
@@ -163,10 +173,8 @@ func (s *Server) renderCerts(w http.ResponseWriter, r *http.Request, status int,
 	view.Hooks, _ = s.client.DNSHooks()
 	view.AccountCreds = s.client.AccountConfCredentials()
 	view.Configured = map[string]bool{}
-	if providers, err := s.store.ListProviders(ctx); err == nil {
-		for _, p := range providers {
-			view.Configured[p.Hook] = true
-		}
+	for _, p := range current.DNSProviders {
+		view.Configured[p.Hook] = true
 	}
 	if message != "" {
 		view.FlashKind, view.FlashMsg = "danger", message
@@ -183,6 +191,7 @@ func (s *Server) certsIssue(w http.ResponseWriter, r *http.Request) {
 		Hook:      strings.TrimSpace(r.FormValue("dns_hook")),
 	}
 	fail := func(msg string) { s.renderCerts(w, r, http.StatusBadRequest, form, msg) }
+	current := s.cfg.Current()
 
 	domain, err := normalizeDomain(form.Domain)
 	if err != nil {
@@ -195,7 +204,7 @@ func (s *Server) certsIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if form.KeyLength == "" {
-		form.KeyLength = s.cfg.ACME.DefaultKeyLength
+		form.KeyLength = current.ACME.DefaultKeyLength
 	}
 	if err := validKeyLength(form.KeyLength); err != nil {
 		fail(err.Error())
@@ -205,7 +214,7 @@ func (s *Server) certsIssue(w http.ResponseWriter, r *http.Request) {
 		form.Server = custom
 	}
 	if form.Server == "" {
-		form.Server = s.cfg.ACME.DefaultCA
+		form.Server = current.ACME.DefaultCA
 	}
 	if err := validServer(form.Server); err != nil {
 		fail(err.Error())
@@ -220,7 +229,7 @@ func (s *Server) certsIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ecc := strings.HasPrefix(form.KeyLength, "ec-")
-	if busy, err := s.busyJob(r.Context(), domain, ecc); err != nil {
+	if busy, err := s.busyJob(domain, ecc); err != nil {
 		fail("cannot check the job queue: " + err.Error())
 		return
 	} else if busy {
@@ -234,7 +243,9 @@ func (s *Server) certsIssue(w http.ResponseWriter, r *http.Request) {
 		KeyLength: form.KeyLength,
 		Server:    form.Server,
 		DNSHook:   form.Hook,
-		Env:       s.secrets.Env(form.Hook),
+	}
+	if provider, ok := current.DNSProviderByHook(form.Hook); ok {
+		req.Env = provider.CredentialEnv()
 	}
 	job, err := s.runner.Submit(r.Context(), jobs.Request{
 		Kind: jobs.KindIssue, Trigger: jobs.TriggerManual, Actor: s.identity(r), Domain: domain,
@@ -259,13 +270,14 @@ func (s *Server) certDetail(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusNotFound, "certificate not found: "+err.Error())
 		return
 	}
+	current := s.cfg.Current()
 	view := struct {
 		basePage
 		Cert        acme.Cert
 		Conf        map[string]string
 		Files       []acme.FileInfo
-		Jobs        []store.Job
-		ActiveJob   *store.Job
+		Jobs        []history.Job
+		ActiveJob   *history.Job
 		NotifyOn    bool
 		NotifyTopic string
 	}{
@@ -274,13 +286,11 @@ func (s *Server) certDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Conf, _ = s.client.Conf(domain, ecc)
 	view.Files, _ = s.client.Files(cert)
-	view.Jobs, _ = s.store.JobsForDomain(ctx, domain, 20)
-	if active, err := s.store.ActiveJobForDomain(ctx, domain, ecc); err == nil {
+	view.Jobs, _ = s.hist.JobsForDomain(domain, 20)
+	if active, err := s.hist.ActiveForDomain(domain, ecc); err == nil {
 		view.ActiveJob = &active
 	}
-	if eff, err := s.settings.Get(ctx); err == nil {
-		view.NotifyOn, view.NotifyTopic = eff.NotifyEnabled, eff.NtfyTopic
-	}
+	view.NotifyOn, view.NotifyTopic = current.Notify.NotifyEnabled(), current.Notify.Ntfy.Topic
 	s.render(w, r, "cert_detail", http.StatusOK, view)
 }
 
@@ -290,7 +300,7 @@ func (s *Server) certRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	force := r.FormValue("force") == "on"
-	if busy, err := s.busyJob(r.Context(), domain, ecc); err != nil {
+	if busy, err := s.busyJob(domain, ecc); err != nil {
 		s.renderError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	} else if busy {
@@ -318,7 +328,7 @@ func (s *Server) certRemove(w http.ResponseWriter, r *http.Request) {
 			"type the domain name to confirm removal")
 		return
 	}
-	if busy, err := s.busyJob(r.Context(), domain, ecc); err != nil {
+	if busy, err := s.busyJob(domain, ecc); err != nil {
 		s.renderError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	} else if busy {
@@ -392,9 +402,9 @@ func certPath(domain string, ecc bool) string {
 	return domain + "/rsa"
 }
 
-func (s *Server) busyJob(ctx context.Context, domain string, ecc bool) (bool, error) {
-	_, err := s.store.ActiveJobForDomain(ctx, domain, ecc)
-	if errors.Is(err, store.ErrNotFound) {
+func (s *Server) busyJob(domain string, ecc bool) (bool, error) {
+	_, err := s.hist.ActiveForDomain(domain, ecc)
+	if errors.Is(err, history.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -423,14 +433,16 @@ func jobLogExcerpt(path string, n int) string {
 }
 
 // jobLogFile is the path of a job log, resolved inside the log directory.
-func (s *Server) jobLogFile(job store.Job) (string, error) {
+func (s *Server) jobLogFile(job history.Job) (string, error) {
 	if job.LogPath == "" {
 		return "", errors.New("this job has no log")
 	}
 	clean := filepath.Clean(job.LogPath)
-	base := filepath.Clean(filepath.Join(s.cfg.DataDir, "logs"))
+	base := filepath.Clean(s.hist.LogDir())
 	if !strings.HasPrefix(clean, base+string(os.PathSeparator)) {
-		return "", errors.New("log path outside the data directory")
+		return "", errors.New("log path outside the state directory")
 	}
 	return clean, nil
 }
+
+var _ = context.Background

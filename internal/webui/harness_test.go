@@ -22,11 +22,9 @@ import (
 
 	"acme-webui/internal/acme"
 	"acme-webui/internal/config"
+	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
 	"acme-webui/internal/scheduler"
-	"acme-webui/internal/secrets"
-	"acme-webui/internal/settings"
-	"acme-webui/internal/store"
 )
 
 // fakeACME is a stand-in for acme.sh. It records its arguments, answers --list
@@ -102,27 +100,25 @@ func (r *notifyRecorder) list() []notifyHit {
 }
 
 type harness struct {
-	t    *testing.T
-	srv  *Server
-	http *httptest.Server
-
-	store    *store.Store
-	client   *acme.Client
-	secrets  *secrets.Store
-	settings *settings.Service
-	runner   *jobs.Runner
-	cfg      *config.Config
-	home     string
-	dataDir  string
-	notify   *notifyRecorder
+	t      *testing.T
+	srv    *Server
+	http   *httptest.Server
+	cfg    *config.Manager
+	hist   *history.Store
+	client *acme.Client
+	runner *jobs.Runner
+	home   string
+	state  string
+	config string
+	notify *notifyRecorder
 }
 
 func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "acme-home")
-	data := filepath.Join(root, "data")
-	for _, d := range []string{home, filepath.Join(home, "dnsapi"), data} {
+	state := filepath.Join(root, "state")
+	for _, d := range []string{home, filepath.Join(home, "dnsapi"), state} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -146,10 +142,9 @@ Options:
 '
 `, 0o644)
 
-	// One certificate that is expiring soon and one fresh ECC certificate.
 	makeCertDir(t, home, "old.example", false, "dns_ali", 8)
 	makeCertDir(t, home, "fresh.example", true, "dns_ali", 200)
-	writeFile(t, filepath.Join(data, "certs.txt"), strings.Join([]string{
+	writeFile(t, filepath.Join(state, "certs.txt"), strings.Join([]string{
 		`old.example|"2048"|no||LetsEncrypt.org|2026-11-01T00:00:00Z|2026-12-01T00:00:00Z`,
 		`fresh.example|"ec-256"|www.fresh.example||LetsEncrypt.org|2026-11-20T00:00:00Z|2027-06-01T00:00:00Z`,
 	}, "\n")+"\n", 0o644)
@@ -166,55 +161,69 @@ Options:
 	}))
 	t.Cleanup(ntfy.Close)
 
-	cfg := config.Default()
-	cfg.Listen = "127.0.0.1:0"
-	cfg.DataDir = data
-	cfg.ACME.Home = home
-	cfg.ACME.Command = filepath.Join(root, "fake-acme.sh")
-	cfg.ACME.LogFile = filepath.Join(home, "acme.sh.log")
-	cfg.ACME.Timeout = "10s"
-	cfg.Auth.AllowedOrigins = []string{"https://acme.test"}
-	cfg.Notify.Provider = "ntfy"
-	cfg.Notify.Ntfy.BaseURL = ntfy.URL
-	cfg.Notify.Ntfy.Topic = "certs-test"
-	cfg.Notify.Ntfy.Token = "ntfy-secret-token"
-	cfg.Log.Level = "error"
-	cfg.Log.Format = "text"
+	configPath := filepath.Join(root, "config", "config.yaml")
+	configBody := fmt.Sprintf(`listen: 127.0.0.1:8796
+state_dir: %s
+acme:
+  home: %s
+  command: %s
+  log_file: %s
+  timeout: 10s
+  default_ca: letsencrypt
+  default_key_length: ec-256
+auth:
+  identity_header: Remote-User
+  require_identity_header: false
+  allowed_origins:
+    - https://acme.test
+notify:
+  provider: ntfy
+  enabled: true
+  ntfy:
+    base_url: %s
+    topic: certs-test
+    token: ntfy-secret-token
+    priority: default
+    on_skipped: false
+log:
+  level: error
+  format: text
+`, state, home, filepath.Join(root, "fake-acme.sh"), filepath.Join(home, "acme.sh.log"), ntfy.URL)
+	writeFile(t, configPath, configBody, 0o600)
+
+	cfg, err := config.LoadFile(configPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if mutate != nil {
 		mutate(&cfg)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-
-	st, err := store.Open(filepath.Join(data, "test.db"))
+	hist, err := history.Open(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
-	sec := secrets.New(data)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager := config.NewManager(cfg, configPath, true, logger)
 	client := acme.NewClient(cfg.ACME.Home, cfg.ACME.Command, cfg.ACME.LogFile, 10*time.Second)
 	// The fake script reads its state from the environment.
-	client.Env = []string{"FAKE_ACME_STATE=" + data}
-	set := settings.New(&cfg, st, sec)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	notifier := jobs.NewNotifier(st, set, logger)
-	runner, err := jobs.NewRunner(st, client, sec, set, notifier, filepath.Join(data, "logs"), logger)
+	client.Env = []string{"FAKE_ACME_STATE=" + state}
+	notifier := jobs.NewNotifier(hist, manager, logger)
+	runner, err := jobs.NewRunner(hist, client, manager, notifier, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	runner.Start()
 	t.Cleanup(runner.Stop)
-	sched := scheduler.New(&cfg, set, runner, client, logger)
-
-	// The templates live in the checkout; the binary embeds the same tree.
-	server, err := New(&cfg, st, client, sec, set, runner, notifier, sched,
-		os.DirFS(filepath.Join("..", "..")), "test", logger)
+	sched := scheduler.New(manager, runner, hist, client, logger)
+	server, err := New(manager, hist, client, runner, notifier, sched, os.DirFS(filepath.Join("..", "..")), "test", logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, srv: server, store: st, client: client, secrets: sec,
-		settings: set, runner: runner, cfg: &cfg, home: home, dataDir: data, notify: rec}
+	h := &harness{t: t, srv: server, cfg: manager, hist: hist, client: client, runner: runner,
+		home: home, state: state, config: configPath, notify: rec}
 	h.http = httptest.NewServer(server.Handler())
 	t.Cleanup(h.http.Close)
 	return h
@@ -326,11 +335,11 @@ func (h *harness) post(path string, form url.Values) (*http.Response, string) {
 	return h.do(http.MethodPost, path, form, map[string]string{"Origin": "https://acme.test"})
 }
 
-func (h *harness) waitJob(id int64) store.Job {
+func (h *harness) waitJob(id int64) history.Job {
 	h.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		job, err := h.store.GetJob(h.t.Context(), id)
+		job, err := h.hist.Get(id)
 		if err != nil {
 			h.t.Fatal(err)
 		}
@@ -340,5 +349,54 @@ func (h *harness) waitJob(id int64) store.Job {
 		time.Sleep(20 * time.Millisecond)
 	}
 	h.t.Fatalf("job %d did not finish", id)
-	return store.Job{}
+	return history.Job{}
+}
+
+func (h *harness) lastJob(t *testing.T) history.Job {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		jobs, err := h.hist.Recent(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(jobs) == 1 && jobs[0].Finished() {
+			return jobs[0]
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("no job finished")
+	return history.Job{}
+}
+
+func (h *harness) waitNotifications(n int) []notifyHit {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if hits := h.notify.list(); len(hits) >= n {
+			return hits
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	h.t.Fatalf("expected %d notification(s), got %d", n, len(h.notify.list()))
+	return nil
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func itoa64(v int64) string { return fmt.Sprintf("%d", v) }
+
+func (h *harness) jobCount() int {
+	_, total, err := h.hist.List("", "", "", 1, 0)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return total
 }

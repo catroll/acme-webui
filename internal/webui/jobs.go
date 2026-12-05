@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"time"
 
+	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
-	"acme-webui/internal/store"
 )
 
 type jobsView struct {
 	basePage
-	Jobs     []store.Job
+	Jobs     []history.Job
 	Total    int
 	Kind     string
 	Status   string
@@ -34,7 +34,6 @@ type schedulerEntry struct {
 }
 
 func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	kind := r.URL.Query().Get("kind")
 	status := r.URL.Query().Get("status")
 	domain := r.URL.Query().Get("domain")
@@ -45,17 +44,12 @@ func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {
 	const limit = 50
 
 	view := jobsView{basePage: s.base(r, "Renewal jobs", "jobs"), Kind: kind, Status: status, Domain: domain, PageNo: page, Limit: limit}
-	var err error
-	view.Total, err = s.store.CountJobs(ctx, kind, status, domain)
+	list, total, err := s.hist.List(kind, status, domain, limit, (page-1)*limit)
 	if err != nil {
 		s.renderError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
-	view.Jobs, err = s.store.ListJobs(ctx, kind, status, domain, limit, (page-1)*limit)
-	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
-	}
+	view.Jobs, view.Total = list, total
 	if view.Total > 0 {
 		view.Pages = (view.Total + limit - 1) / limit
 	}
@@ -98,7 +92,7 @@ func (s *Server) jobsStart(w http.ResponseWriter, r *http.Request) {
 
 type jobDetailView struct {
 	basePage
-	Job     store.Job
+	Job     history.Job
 	Log     string
 	Polling bool
 }
@@ -109,7 +103,7 @@ func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	job, err := s.store.GetJob(r.Context(), id)
+	job, err := s.hist.Get(id)
 	if err != nil {
 		s.renderError(w, r, http.StatusNotFound, "job not found")
 		return
@@ -120,7 +114,7 @@ func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
 		path, err := s.jobLogFile(job)
 		if err == nil {
 			view.Log = jobLogExcerpt(path, 400)
-		} else if job.Status != store.StatusQueued {
+		} else if job.Status != history.StatusQueued {
 			view.Log = "(no log: " + err.Error() + ")"
 		}
 	}
@@ -133,7 +127,7 @@ func (s *Server) jobStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	job, err := s.store.GetJob(r.Context(), id)
+	job, err := s.hist.Get(id)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -151,7 +145,7 @@ func (s *Server) jobLog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	job, err := s.store.GetJob(r.Context(), id)
+	job, err := s.hist.Get(id)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return

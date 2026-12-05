@@ -1,9 +1,15 @@
-// Package config loads the acme-webui configuration file.
+// Package config loads and writes the single acme-webui configuration file.
 //
-// Precedence, low to high: built-in defaults < YAML file < environment
-// variables < CLI flags (applied by main). A missing file at the default path
-// is fine; a missing file at an explicitly requested path is an error. Unknown
-// keys fail the load, so a typo cannot silently fall back to a default.
+// There is no database: the YAML file is the only persistent configuration,
+// and the UI edits it in place (comments and unmanaged keys are preserved).
+// The default location depends on the caller:
+//
+//   - normal user: $XDG_CONFIG_HOME/acme-webui/config.yaml (~/.config/...)
+//   - root:        /etc/acme-webui/config.yaml
+//
+// Precedence: built-in defaults < YAML file < environment variables < CLI
+// flags. Unknown keys fail the load, so a typo is an error instead of a
+// silently ignored setting.
 package config
 
 import (
@@ -11,16 +17,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 )
 
-// DefaultPath is where the service looks for its configuration when no
-// -config flag or ACME_WEBUI_CONFIG is given.
-const DefaultPath = "acme-webui.yaml"
+// euid is a variable so tests can pretend to be root.
+var euid = os.Geteuid
+
+// hookRE and credentialRE validate the DNS provider section: hook names are
+// acme.sh dnsapi script names, credentials become environment variables.
+var (
+	hookRE       = regexp.MustCompile(`^dns_[a-z0-9_]+$`)
+	credentialRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
 
 // DefaultListen is the loopback address: the process is meant to sit behind a
 // reverse proxy that owns authentication.
@@ -29,35 +41,29 @@ const DefaultListen = "127.0.0.1:8796"
 // Config is the whole YAML document.
 type Config struct {
 	Listen   string   `yaml:"listen"`
-	DataDir  string   `yaml:"data_dir"`
+	StateDir string   `yaml:"state_dir"`
 	ACME     ACME     `yaml:"acme"`
 	Schedule Schedule `yaml:"schedule"`
 	Auth     Auth     `yaml:"auth"`
 	Notify   Notify   `yaml:"notify"`
-	Log      Log      `yaml:"log"`
+	// DNSProviders stores the credentials of the dnsapi hooks managed by the
+	// panel. Credentials live here (not in a second file) because the panel has
+	// exactly one configuration file; the file is written with mode 0600.
+	DNSProviders []DNSProvider `yaml:"dns_providers"`
+	Log          Log           `yaml:"log"`
 }
 
 // ACME describes the acme.sh installation this panel drives.
 type ACME struct {
-	// Home is the acme.sh home (the directory holding acme.sh and the
-	// per-domain certificate directories).
-	Home string `yaml:"home"`
-	// Command overrides the acme.sh executable; empty means <Home>/acme.sh.
+	Home    string `yaml:"home"`
 	Command string `yaml:"command"`
-	// LogFile is passed to every invocation with --log. acme.sh appends to it,
-	// which is also what makes cron-driven renewals visible in the log page.
 	LogFile string `yaml:"log_file"`
-	// Timeout bounds one acme.sh invocation.
 	Timeout string `yaml:"timeout"`
-	// DefaultCA is the --server value used when the form leaves it empty. It
-	// accepts the acme.sh aliases (letsencrypt, letsencrypt_test, zerossl,
-	// google, sslcom, actalis) or a full directory URL.
+	// DefaultCA is the --server value used when the form leaves it empty.
 	DefaultCA string `yaml:"default_ca"`
-	// DefaultKeyLength is the --keylength value used when the form leaves it
-	// empty.
+	// DefaultKeyLength is the --keylength value used when the form leaves it empty.
 	DefaultKeyLength string `yaml:"default_key_length"`
-	// MaxLogBytes is the size above which the acme.sh log is rotated (kept as
-	// .1, .2, .3). acme.sh appends per write, so rename + recreate is safe.
+	// MaxLogBytes is the size above which the acme.sh log is rotated.
 	MaxLogBytes *int64 `yaml:"max_log_bytes"`
 	// RotateLog enables the daily log rotation.
 	RotateLog *bool `yaml:"rotate_log"`
@@ -74,33 +80,32 @@ type Schedule struct {
 
 // Auth describes how the panel is protected.
 type Auth struct {
-	// IdentityHeader is the header the reverse proxy injects after
-	// authenticating the user. Empty disables the display of the caller.
-	IdentityHeader string `yaml:"identity_header"`
-	// RequireIdentityHeader rejects requests that arrive without it. Enable
-	// this in production: it turns a broken proxy configuration into a
-	// fail-closed 403 instead of an open panel.
-	RequireIdentityHeader *bool `yaml:"require_identity_header"`
-	// AllowedOrigins is the browser-origin allow-list for mutating requests
-	// (CSRF defence). The panel's public URL must be listed.
-	AllowedOrigins []string `yaml:"allowed_origins"`
+	IdentityHeader        string   `yaml:"identity_header"`
+	RequireIdentityHeader *bool    `yaml:"require_identity_header"`
+	AllowedOrigins        []string `yaml:"allowed_origins"`
 }
 
 // Notify configures the certificate rotation push.
 type Notify struct {
-	Provider string     `yaml:"provider"`
-	Ntfy     NtfyConfig `yaml:"ntfy"`
+	Provider string `yaml:"provider"`
+	Enabled  *bool  `yaml:"enabled"`
+	Ntfy     Ntfy   `yaml:"ntfy"`
 }
 
-// NtfyConfig is one ntfy endpoint.
-type NtfyConfig struct {
-	BaseURL  string `yaml:"base_url"`
-	Topic    string `yaml:"topic"`
-	Token    string `yaml:"token"`
-	Priority string `yaml:"priority"`
-	// OnSkipped sends a message when a renewal was not due. Off by default:
-	// a daily "skipped" message is noise.
-	OnSkipped *bool `yaml:"on_skipped"`
+// Ntfy is one ntfy endpoint.
+type Ntfy struct {
+	BaseURL   string `yaml:"base_url"`
+	Topic     string `yaml:"topic"`
+	Token     string `yaml:"token"`
+	Priority  string `yaml:"priority"`
+	OnSkipped *bool  `yaml:"on_skipped"`
+}
+
+// DNSProvider is a credential set for one acme.sh dnsapi hook.
+type DNSProvider struct {
+	Hook        string            `yaml:"hook"`
+	Note        string            `yaml:"note,omitempty"`
+	Credentials map[string]string `yaml:"credentials"`
 }
 
 // Log configures slog.
@@ -111,14 +116,13 @@ type Log struct {
 
 // Default returns the built-in defaults.
 func Default() Config {
-	home := os.Getenv("HOME")
+	home, _ := os.UserHomeDir()
 	timeout := int64(600)
 	maxLog := int64(5 << 20)
 	trueVal := true
 
 	return Config{
-		Listen:  DefaultListen,
-		DataDir: "data",
+		Listen: DefaultListen,
 		ACME: ACME{
 			Home:             filepath.Join(home, ".acme.sh"),
 			LogFile:          filepath.Join(home, ".acme.sh", "acme.sh.log"),
@@ -136,47 +140,49 @@ func Default() Config {
 		Auth: Auth{
 			IdentityHeader:        "Remote-User",
 			RequireIdentityHeader: new(bool),
-			AllowedOrigins:        nil,
 		},
 		Notify: Notify{
 			Provider: "",
-			Ntfy: NtfyConfig{
-				BaseURL:   "https://ntfy.sh",
-				Priority:  "default",
-				OnSkipped: new(bool),
-			},
+			Ntfy:     Ntfy{BaseURL: "https://ntfy.sh", Priority: "default", OnSkipped: new(bool)},
 		},
 		Log: Log{Level: "info", Format: "json"},
 	}
 }
 
-// Load reads path on top of the defaults. path may be empty, in which case
-// DefaultPath is tried and a missing file is not an error.
+// DefaultPath is the configuration path for this process: the system path for
+// root, the per-user XDG path otherwise.
+func DefaultPath() string {
+	if euid() == 0 {
+		return "/etc/acme-webui/config.yaml"
+	}
+	return filepath.Join(xdgDir("XDG_CONFIG_HOME", ".config"), "acme-webui", "config.yaml")
+}
+
+// DefaultStateDir is where job history and logs live: /var/lib for root, the
+// per-user XDG state directory otherwise.
+func DefaultStateDir() string {
+	if euid() == 0 {
+		return "/var/lib/acme-webui"
+	}
+	return filepath.Join(xdgDir("XDG_STATE_HOME", filepath.Join(".local", "state")), "acme-webui")
+}
+
+func xdgDir(env, fallback string) string {
+	if v := os.Getenv(env); v != "" {
+		return v
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, fallback)
+}
+
+// Load reads path on top of the defaults. An empty path means DefaultPath(); a
+// missing file at the default path is not an error, a missing explicit file is.
 func Load(path string) (Config, error) {
-	cfg := Default()
 	explicit := path != ""
 	if path == "" {
-		path = DefaultPath
+		path = DefaultPath()
 	}
-
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && !explicit {
-			return cfg, nil
-		}
-		return cfg, fmt.Errorf("read config %s: %w", path, err)
-	}
-
-	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
-	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("parse config %s: %w", path, err)
-	}
-	cfg.ExpandPaths()
-	if err := cfg.Validate(); err != nil {
-		return cfg, fmt.Errorf("config %s: %w", path, err)
-	}
-	return cfg, nil
+	return LoadFile(path, explicit)
 }
 
 // ApplyEnv overlays the environment variables documented in the example file.
@@ -184,8 +190,8 @@ func (c *Config) ApplyEnv() error {
 	if v := os.Getenv("ACME_WEBUI_LISTEN"); v != "" {
 		c.Listen = v
 	}
-	if v := os.Getenv("ACME_WEBUI_DATA_DIR"); v != "" {
-		c.DataDir = v
+	if v := os.Getenv("ACME_WEBUI_STATE_DIR"); v != "" {
+		c.StateDir = v
 	}
 	if v := os.Getenv("ACME_WEBUI_ACME_HOME"); v != "" {
 		c.ACME.Home = v
@@ -212,18 +218,19 @@ func (c *Config) ApplyEnv() error {
 		}
 		c.Schedule.Enabled = &b
 	}
-	c.ExpandPaths()
+	c.Resolve()
 	return c.Validate()
 }
 
-// ExpandPaths resolves a leading "~" so a config can say "~/.acme.sh" instead
-// of embedding one machine's home directory. Called after loading the file and
-// after applying the environment.
-func (c *Config) ExpandPaths() {
-	c.DataDir = expandHome(c.DataDir)
+// Resolve expands "~" paths and fills in defaults that depend on the caller.
+func (c *Config) Resolve() {
+	c.StateDir = expandHome(c.StateDir)
 	c.ACME.Home = expandHome(c.ACME.Home)
 	c.ACME.Command = expandHome(c.ACME.Command)
 	c.ACME.LogFile = expandHome(c.ACME.LogFile)
+	if strings.TrimSpace(c.StateDir) == "" {
+		c.StateDir = DefaultStateDir()
+	}
 }
 
 func expandHome(path string) string {
@@ -277,6 +284,27 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("log.level %q must be debug, info, warn or error", c.Log.Level)
 	}
+	seen := map[string]bool{}
+	for i, p := range c.DNSProviders {
+		if !hookRE.MatchString(p.Hook) {
+			return fmt.Errorf("dns_providers[%d].hook %q must look like dns_ali", i, p.Hook)
+		}
+		if seen[p.Hook] {
+			return fmt.Errorf("dns_providers[%d]: hook %q is listed twice", i, p.Hook)
+		}
+		seen[p.Hook] = true
+		if len(p.Credentials) > 64 {
+			return fmt.Errorf("dns_providers[%d]: too many credentials", i)
+		}
+		for k, v := range p.Credentials {
+			if !credentialRE.MatchString(k) {
+				return fmt.Errorf("dns_providers[%d]: credential name %q is not a valid environment name", i, k)
+			}
+			if strings.ContainsAny(v, "\n\r\x00") {
+				return fmt.Errorf("dns_providers[%d]: credential %s must be a single line", i, k)
+			}
+		}
+	}
 	return nil
 }
 
@@ -328,15 +356,46 @@ func (a ACME) MaxLogSize() int64 {
 	return *a.MaxLogBytes
 }
 
-// OnSkippedEnabled reports notify.ntfy.on_skipped with a false default.
-func (n NtfyConfig) OnSkippedEnabled() bool {
-	return n.OnSkipped != nil && *n.OnSkipped
-}
-
 // CommandPath returns the executable to run.
 func (a ACME) CommandPath() string {
 	if a.Command != "" {
 		return a.Command
 	}
 	return filepath.Join(a.Home, "acme.sh")
+}
+
+// NotifyEnabled reports notify.enabled with "a provider and topic are set" as
+// the fallback.
+func (n Notify) NotifyEnabled() bool {
+	if n.Enabled != nil {
+		return *n.Enabled
+	}
+	return n.Provider != "" && strings.TrimSpace(n.Ntfy.Topic) != ""
+}
+
+// OnSkippedEnabled reports notify.ntfy.on_skipped with a false default.
+func (n Ntfy) OnSkippedEnabled() bool { return n.OnSkipped != nil && *n.OnSkipped }
+
+// DNSProviderByHook returns the configured provider for a hook, if any.
+func (c Config) DNSProviderByHook(hook string) (DNSProvider, bool) {
+	for _, p := range c.DNSProviders {
+		if p.Hook == hook {
+			return p, true
+		}
+	}
+	return DNSProvider{}, false
+}
+
+// CredentialEnv returns "K=V" entries for one provider, sorted.
+func (p DNSProvider) CredentialEnv() []string {
+	keys := make([]string, 0, len(p.Credentials))
+	for k := range p.Credentials {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+p.Credentials[k])
+	}
+	return out
 }

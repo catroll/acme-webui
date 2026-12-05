@@ -7,17 +7,18 @@ import (
 	"strings"
 
 	"acme-webui/internal/acme"
-	"acme-webui/internal/secrets"
-	"acme-webui/internal/store"
+	"acme-webui/internal/config"
 )
 
 type dnsProviderView struct {
-	store.DNSProvider
-	Hook        acme.DNSHook
-	HookFound   bool
-	InAccount   bool
-	Masked      map[string]string
-	AccountKeys []string
+	Hook      string
+	Title     string
+	Site      string
+	Note      string
+	Keys      []string
+	Masked    map[string]string
+	HookFound bool
+	InAccount bool
 }
 
 type dnsView struct {
@@ -27,12 +28,10 @@ type dnsView struct {
 	Selected    *acme.DNSHook
 	SelectedSet map[string]string
 	Account     map[string]bool
-	Filter      string
-	DataDir     string
+	ConfigPath  string
 }
 
 func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	hooks, err := s.client.DNSHooks()
 	if err != nil {
 		s.renderError(w, r, http.StatusBadGateway, "cannot read the acme.sh dnsapi directory: "+err.Error())
@@ -43,19 +42,17 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 		byName[h.Name] = h
 	}
 
+	current := s.cfg.Current()
 	view := dnsView{basePage: s.base(r, "DNS API", "dns"), Hooks: hooks,
-		Account: s.client.AccountConfCredentials(), DataDir: s.cfg.DataDir}
-	providers, err := s.store.ListProviders(ctx)
-	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
-	}
-	for _, p := range providers {
-		item := dnsProviderView{DNSProvider: p, Masked: map[string]string{}, InAccount: true}
-		item.Hook, item.HookFound = byName[p.Hook]
-		values, _ := s.secrets.Get(p.Hook)
-		for _, k := range p.Keys {
-			item.Masked[k] = secrets.Mask(values[k])
+		Account: s.client.AccountConfCredentials(), ConfigPath: s.cfg.Path()}
+	for _, p := range current.DNSProviders {
+		item := dnsProviderView{Hook: p.Hook, Note: p.Note, Masked: map[string]string{}, InAccount: true}
+		if hook, found := byName[p.Hook]; found {
+			item.Title, item.Site, item.HookFound = hook.Title, hook.Site, true
+		}
+		item.Keys = providerKeys(p)
+		for _, k := range item.Keys {
+			item.Masked[k] = maskValue(p.Credentials[k])
 			if !view.Account[k] {
 				item.InAccount = false
 			}
@@ -67,10 +64,11 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 		if hook, ok := byName[name]; ok {
 			view.Selected = &hook
 			view.SelectedSet = map[string]string{}
-			values, _ := s.secrets.Get(hook.Name)
-			for _, opt := range hook.Options {
-				if values[opt.Name] != "" {
-					view.SelectedSet[opt.Name] = secrets.Mask(values[opt.Name])
+			if p, ok := current.DNSProviderByHook(name); ok {
+				for _, opt := range hook.Options {
+					if v := p.Credentials[opt.Name]; v != "" {
+						view.SelectedSet[opt.Name] = maskValue(v)
+					}
 				}
 			}
 		} else {
@@ -81,64 +79,71 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "dns", http.StatusOK, view)
 }
 
-func (s *Server) dnsSave(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	hookName := strings.TrimSpace(r.FormValue("hook"))
+func providerKeys(p config.DNSProvider) []string {
+	keys := make([]string, 0, len(p.Credentials))
+	for k := range p.Credentials {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// maskValue never returns a full credential: at most the last four characters.
+func maskValue(v string) string {
+	if v == "" {
+		return ""
+	}
+	if len(v) <= 4 {
+		return "****"
+	}
+	return "****" + v[len(v)-4:]
+}
+
+func (s *Server) findHook(name string) (*acme.DNSHook, error) {
 	hooks, err := s.client.DNSHooks()
+	if err != nil {
+		return nil, err
+	}
+	for i := range hooks {
+		if hooks[i].Name == name {
+			return &hooks[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) dnsSave(w http.ResponseWriter, r *http.Request) {
+	hookName := strings.TrimSpace(r.FormValue("hook"))
+	hook, err := s.findHook(hookName)
 	if err != nil {
 		s.redirect(w, r, "/dns", "danger", "cannot read dnsapi: "+err.Error())
 		return
 	}
-	var hook acme.DNSHook
-	found := false
-	for _, h := range hooks {
-		if h.Name == hookName {
-			hook, found = h, true
-			break
-		}
-	}
-	if !found {
+	if hook == nil {
 		s.redirect(w, r, "/dns", "danger", "unknown DNS provider "+hookName)
 		return
 	}
 
 	clearAll := r.FormValue("clear") == "on"
-	current, err := s.secrets.Get(hook.Name)
-	if err != nil {
-		s.redirect(w, r, "/dns", "danger", err.Error())
-		return
-	}
+	current := s.cfg.Current()
+	provider, existing := current.DNSProviderByHook(hook.Name)
 	updated := map[string]string{}
-	if !clearAll {
-		for k, v := range current {
+	if existing && !clearAll {
+		for k, v := range provider.Credentials {
 			updated[k] = v
 		}
 	}
-	names := map[string]bool{}
+
+	documented := map[string]bool{}
 	for _, opt := range hook.Options {
-		names[opt.Name] = true
+		documented[opt.Name] = true
 		if v := strings.TrimSpace(r.FormValue("cred_" + opt.Name)); v != "" {
 			updated[opt.Name] = v
 		} else if clearAll {
 			delete(updated, opt.Name)
 		}
 	}
-	// Accept credential names the script reads but does not document, as long
-	// as they look like a name.
-	for field, values := range r.Form {
-		if !strings.HasPrefix(field, "cred_") {
-			continue
-		}
-		name := strings.TrimPrefix(field, "cred_")
-		if names[name] || len(values) == 0 {
-			continue
-		}
-		if v := strings.TrimSpace(values[0]); v != "" {
-			updated[name] = v
-		}
-	}
-
-	// Free-form NAME=value lines for hooks that document no options.
+	// Free-form NAME=value lines for hooks that do not document their options.
 	for _, line := range strings.Split(r.FormValue("cred_extra"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -149,35 +154,43 @@ func (s *Server) dnsSave(w http.ResponseWriter, r *http.Request) {
 			s.redirect(w, r, "/dns", "danger", "credential line must be NAME=value: "+line)
 			return
 		}
-		name = strings.TrimSpace(name)
-		value = strings.TrimSpace(value)
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 		if name == "" || value == "" {
 			continue
 		}
 		updated[name] = value
 	}
+	for field, values := range r.Form {
+		if !strings.HasPrefix(field, "cred_") || len(values) == 0 {
+			continue
+		}
+		name := strings.TrimPrefix(field, "cred_")
+		if documented[name] {
+			continue
+		}
+		if v := strings.TrimSpace(values[0]); v != "" {
+			updated[name] = v
+		}
+	}
 
-	if err := s.secrets.Set(hook.Name, updated); err != nil {
-		s.redirect(w, r, "/dns", "danger", "cannot store credentials: "+err.Error())
+	newProvider := config.DNSProvider{
+		Hook:        hook.Name,
+		Note:        strings.TrimSpace(r.FormValue("note")),
+		Credentials: updated,
+	}
+	// Keep the existing note when the form does not submit one.
+	if newProvider.Note == "" && existing {
+		newProvider.Note = provider.Note
+	}
+	if _, err := s.cfg.UpsertDNSProvider(newProvider); err != nil {
+		s.redirect(w, r, "/dns", "danger", "cannot save credentials: "+err.Error())
 		return
 	}
-	keys := make([]string, 0, len(updated))
-	for k := range updated {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if err := s.store.UpsertProvider(ctx, store.DNSProvider{
-		Hook: hook.Name, Title: hook.Title, Site: hook.Site, Keys: keys,
-		Note: strings.TrimSpace(r.FormValue("note")),
-	}); err != nil {
-		s.redirect(w, r, "/dns", "danger", err.Error())
-		return
-	}
-	msg := "saved " + hook.Name
+	msg := "saved " + hook.Name + " in " + s.cfg.Path()
 	if clearAll {
-		msg += " with no credentials (cleared)"
+		msg += " (credentials cleared)"
 	}
-	s.logger.Info("dns provider saved", "hook", hook.Name, "keys", len(keys), "actor", s.identity(r))
+	s.logger.Info("dns provider saved", "hook", hook.Name, "keys", len(updated), "actor", s.identity(r))
 	s.redirect(w, r, "/dns", "success", msg)
 }
 
@@ -187,11 +200,7 @@ func (s *Server) dnsDelete(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/dns", "danger", "unknown DNS provider "+hook)
 		return
 	}
-	if err := s.secrets.Delete(hook); err != nil {
-		s.redirect(w, r, "/dns", "danger", err.Error())
-		return
-	}
-	if err := s.store.DeleteProvider(r.Context(), hook); err != nil {
+	if _, err := s.cfg.DeleteDNSProvider(hook); err != nil {
 		s.redirect(w, r, "/dns", "danger", err.Error())
 		return
 	}
@@ -200,57 +209,43 @@ func (s *Server) dnsDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // dnsImport copies the credentials acme.sh already keeps in account.conf into
-// the panel store, so a provider configured the old way can be managed here.
+// the config file, so a provider configured the old way can be managed here.
 func (s *Server) dnsImport(w http.ResponseWriter, r *http.Request) {
-	hook := r.PathValue("hook")
-	hooks, err := s.client.DNSHooks()
+	hookName := r.PathValue("hook")
+	hook, err := s.findHook(hookName)
 	if err != nil {
 		s.redirect(w, r, "/dns", "danger", err.Error())
 		return
 	}
-	var target *acme.DNSHook
-	for i := range hooks {
-		if hooks[i].Name == hook {
-			target = &hooks[i]
-			break
-		}
-	}
-	if target == nil {
-		s.redirect(w, r, "/dns", "danger", "unknown DNS provider "+hook)
+	if hook == nil {
+		s.redirect(w, r, "/dns", "danger", "unknown DNS provider "+hookName)
 		return
 	}
 	var names []string
-	for _, opt := range target.Options {
+	for _, opt := range hook.Options {
 		names = append(names, opt.Name)
 	}
 	values := s.client.AccountConfValues(names)
 	if len(values) == 0 {
-		s.redirect(w, r, "/dns", "warn", "no credentials for "+hook+" found in acme.sh account.conf")
+		s.redirect(w, r, "/dns", "warn", "no credentials for "+hook.Name+" found in acme.sh account.conf")
 		return
 	}
-	current, err := s.secrets.Get(hook)
-	if err != nil {
-		s.redirect(w, r, "/dns", "danger", err.Error())
-		return
+	current := s.cfg.Current()
+	provider, _ := current.DNSProviderByHook(hook.Name)
+	if provider.Credentials == nil {
+		provider.Credentials = map[string]string{}
 	}
 	for k, v := range values {
-		current[k] = v
+		provider.Credentials[k] = v
 	}
-	if err := s.secrets.Set(hook, current); err != nil {
+	provider.Hook = hook.Name
+	if provider.Note == "" {
+		provider.Note = "imported from account.conf"
+	}
+	if _, err := s.cfg.UpsertDNSProvider(provider); err != nil {
 		s.redirect(w, r, "/dns", "danger", err.Error())
 		return
 	}
-	keys := make([]string, 0, len(current))
-	for k := range current {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if err := s.store.UpsertProvider(r.Context(), store.DNSProvider{
-		Hook: hook, Title: target.Title, Site: target.Site, Keys: keys,
-	}); err != nil {
-		s.redirect(w, r, "/dns", "danger", err.Error())
-		return
-	}
-	s.logger.Info("dns credentials imported", "hook", hook, "keys", len(values), "actor", s.identity(r))
-	s.redirect(w, r, "/dns", "success", "imported "+strconv.Itoa(len(values))+" credential(s) for "+hook)
+	s.logger.Info("dns credentials imported", "hook", hook.Name, "keys", len(values), "actor", s.identity(r))
+	s.redirect(w, r, "/dns", "success", "imported "+strconv.Itoa(len(values))+" credential(s) for "+hook.Name)
 }

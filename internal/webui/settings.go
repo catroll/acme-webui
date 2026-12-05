@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
-
-	"acme-webui/internal/settings"
 )
 
 type kv struct {
@@ -28,35 +26,32 @@ type settingsView struct {
 	RequireIdentity bool
 	IdentityHeader  string
 	AllowedOrigins  []string
-	DataDir         string
+	ConfigPath      string
+	StateDir        string
 	LogPath         string
 	Uptime          string
 }
 
 func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	eff, err := s.settings.Get(ctx)
-	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
-	}
+	current := s.cfg.Current()
 	st := s.sched.Status()
 	view := settingsView{
 		basePage:        s.base(r, "Settings", "settings"),
-		ScheduleEnabled: eff.ScheduleEnabled,
-		Cron:            eff.ScheduleCron,
-		Timezone:        eff.ScheduleTimezone,
+		ScheduleEnabled: current.Schedule.EnabledBool(),
+		Cron:            current.Schedule.Cron,
+		Timezone:        current.Schedule.Timezone,
 		Next:            st.Next,
 		InAppError:      st.Error,
-		RequireIdentity: s.cfg.Auth.RequireIdentity(),
-		IdentityHeader:  s.cfg.Auth.IdentityHeader,
-		AllowedOrigins:  s.cfg.Auth.AllowedOrigins,
-		DataDir:         s.cfg.DataDir,
-		LogPath:         s.cfg.ACME.LogFile,
+		RequireIdentity: current.Auth.RequireIdentity(),
+		IdentityHeader:  current.Auth.IdentityHeader,
+		AllowedOrigins:  current.Auth.AllowedOrigins,
+		ConfigPath:      s.cfg.Path(),
+		StateDir:        current.StateDir,
+		LogPath:         current.ACME.LogFile,
 		Uptime:          time.Since(s.started).Round(time.Second).String(),
 	}
-	if last, _ := s.settings.LastScheduledRun(ctx); last != "" {
-		view.Last = last
+	if !st.Last.IsZero() {
+		view.Last = st.Last.Format("2006-01-02 15:04:05")
 	}
 	for _, e := range s.hostCronFn(time.Now(), time.Local) {
 		entry := schedulerEntry{Line: e.Line, Spec: e.Spec, Err: e.Err}
@@ -67,13 +62,14 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Runtime = []kv{
 		{Key: "version", Value: s.version},
-		{Key: "listen", Value: s.cfg.Listen},
-		{Key: "data dir", Value: s.cfg.DataDir},
-		{Key: "acme.sh", Value: s.cfg.ACME.CommandPath()},
-		{Key: "acme home", Value: s.cfg.ACME.Home},
-		{Key: "acme timeout", Value: s.cfg.ACME.Timeout},
-		{Key: "default CA", Value: s.cfg.ACME.DefaultCA},
-		{Key: "default key", Value: s.cfg.ACME.DefaultKeyLength},
+		{Key: "listen", Value: current.Listen},
+		{Key: "config file", Value: s.cfg.Path()},
+		{Key: "state dir", Value: current.StateDir},
+		{Key: "acme.sh", Value: current.ACME.CommandPath()},
+		{Key: "acme home", Value: current.ACME.Home},
+		{Key: "acme timeout", Value: current.ACME.Timeout},
+		{Key: "default CA", Value: current.ACME.DefaultCA},
+		{Key: "default key", Value: current.ACME.DefaultKeyLength},
 		{Key: "uptime", Value: view.Uptime},
 	}
 	s.render(w, r, "settings", http.StatusOK, view)
@@ -90,12 +86,12 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/settings", "danger", "invalid cron expression: "+err.Error())
 		return
 	}
-	if err := s.settings.SaveSchedule(r.Context(), enabled, expr); err != nil {
+	if _, err := s.cfg.SaveSchedule(enabled, expr); err != nil {
 		s.redirect(w, r, "/settings", "danger", err.Error())
 		return
 	}
 	s.logger.Info("schedule saved", "enabled", enabled, "cron", expr, "actor", s.identity(r))
-	msg := "schedule saved"
+	msg := "schedule saved to " + s.cfg.Path()
 	if enabled {
 		msg += "; in-app renewal is enabled"
 		for _, e := range s.hostCronFn(time.Now(), time.Local) {
@@ -104,16 +100,4 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.redirect(w, r, "/settings", "success", msg)
-}
-
-func (s *Server) settingsReset(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteSetting(r.Context(), settings.KeyScheduleOn); err != nil {
-		s.redirect(w, r, "/settings", "danger", err.Error())
-		return
-	}
-	if err := s.store.DeleteSetting(r.Context(), settings.KeyScheduleCron); err != nil {
-		s.redirect(w, r, "/settings", "danger", err.Error())
-		return
-	}
-	s.redirect(w, r, "/settings", "warn", "schedule overrides removed; the YAML file is authoritative again")
 }

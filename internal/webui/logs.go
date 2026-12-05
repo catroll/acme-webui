@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"acme-webui/internal/acme"
-	"acme-webui/internal/store"
+	"acme-webui/internal/history"
 )
 
 type rotatedFile struct {
@@ -29,18 +29,18 @@ type logsView struct {
 	Content []string
 	Error   string
 	Rotated []rotatedFile
-	Jobs    []store.Job
+	Jobs    []history.Job
 }
 
 func (s *Server) logsPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	current := s.cfg.Current()
 	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
 	if lines <= 0 || lines > 5000 {
 		lines = 300
 	}
 	filter := strings.TrimSpace(r.URL.Query().Get("filter"))
 
-	view := logsView{basePage: s.base(r, "acme.sh log", "logs"), Path: s.cfg.ACME.LogFile, Lines: lines, Filter: filter}
+	view := logsView{basePage: s.base(r, "acme.sh log", "logs"), Path: current.ACME.LogFile, Lines: lines, Filter: filter}
 	if info, err := os.Stat(view.Path); err == nil {
 		view.Exists, view.Size, view.Mod = true, info.Size(), info.ModTime().Format("2006-01-02 15:04:05")
 		content, _, err := acme.TailLog(view.Path, lines, filter)
@@ -68,22 +68,23 @@ func (s *Server) logsPage(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(view.Rotated, func(i, j int) bool { return view.Rotated[i].Name > view.Rotated[j].Name })
 	}
 
-	view.Jobs, _ = s.store.ListJobs(ctx, "", "", "", 10, 0)
+	view.Jobs, _ = s.hist.Recent(10)
 	s.render(w, r, "logs", http.StatusOK, view)
 }
 
 func (s *Server) logsDownload(w http.ResponseWriter, r *http.Request) {
-	path := s.cfg.ACME.LogFile
+	logFile := s.cfg.Current().ACME.LogFile
+	path := logFile
 	if name := r.URL.Query().Get("file"); name != "" {
 		// Only the live log and its rotation copies are downloadable; the
 		// directory also holds account.conf and the credentials acme.sh keeps.
-		base := filepath.Base(s.cfg.ACME.LogFile)
+		base := filepath.Base(logFile)
 		if name != filepath.Base(name) || strings.Contains(name, "..") ||
 			(name != base && !strings.HasPrefix(name, base+".")) {
 			s.renderError(w, r, http.StatusBadRequest, "invalid file name")
 			return
 		}
-		path = filepath.Join(filepath.Dir(s.cfg.ACME.LogFile), name)
+		path = filepath.Join(filepath.Dir(logFile), name)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -102,11 +103,12 @@ func (s *Server) logsDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logsRotate(w http.ResponseWriter, r *http.Request) {
-	if info, err := os.Stat(s.cfg.ACME.LogFile); err != nil || info.Size() == 0 {
+	logFile := s.cfg.Current().ACME.LogFile
+	if info, err := os.Stat(logFile); err != nil || info.Size() == 0 {
 		s.redirect(w, r, "/logs", "warn", "log file is empty or missing; nothing to rotate")
 		return
 	}
-	rotated, err := acme.RotateLog(s.cfg.ACME.LogFile, 1)
+	rotated, err := acme.RotateLog(logFile, 1)
 	if err != nil {
 		s.redirect(w, r, "/logs", "danger", "rotation failed: "+err.Error())
 		return
@@ -115,6 +117,6 @@ func (s *Server) logsRotate(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/logs", "warn", "log file not found")
 		return
 	}
-	s.logger.Info("acme.sh log rotated manually", "path", s.cfg.ACME.LogFile, "actor", s.identity(r))
-	s.redirect(w, r, "/logs", "success", "log rotated; previous content is in "+filepath.Base(s.cfg.ACME.LogFile)+".1")
+	s.logger.Info("acme.sh log rotated manually", "path", logFile, "actor", s.identity(r))
+	s.redirect(w, r, "/logs", "success", "log rotated; previous content is in "+filepath.Base(logFile)+".1")
 }
