@@ -156,8 +156,12 @@ func TestManagerDNSProviders(t *testing.T) {
 		t.Errorf("credentials = %v", cfg.DNSProviders[0].Credentials)
 	}
 	raw, _ := os.ReadFile(path)
-	if strings.Contains(string(raw), "Ali_Secret: s3cr3t\n") && !strings.Contains(string(raw), "s3cr3t") {
+	if !strings.Contains(string(raw), "s3cr3t") {
 		t.Error("credential missing from file")
+	}
+	// The editor keeps the example's 2-space indentation, including sequences.
+	if !strings.Contains(string(raw), "\n  - hook:") || strings.Contains(string(raw), "\n    - hook:") {
+		t.Errorf("sequence indentation changed:\n%s", raw)
 	}
 
 	// Replacing one provider keeps the other.

@@ -219,13 +219,19 @@ fi
 
 # --- health ----------------------------------------------------------------
 if [ "$DRY_RUN" = 0 ] && [ "$START" = 1 ] && command -v curl >/dev/null 2>&1; then
+	healthy=0
 	for _ in $(seq 1 20); do
-		if curl -fsS "http://$LISTEN/healthz" >/dev/null 2>&1; then
+		body=$(curl -fsS "http://$LISTEN/healthz" 2>/dev/null || true)
+		case "$body" in
+		*'"status":"ok"'*)
 			log "health: ok (http://$LISTEN/healthz)"
+			healthy=1
 			break
-		fi
+			;;
+		esac
 		sleep 0.5
 	done
+	[ "$healthy" = 1 ] || warn "health check failed; inspect: ${SYSTEMCTL[*]} status acme-webui"
 fi
 
 cat <<EOF
