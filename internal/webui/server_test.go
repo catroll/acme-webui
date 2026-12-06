@@ -536,7 +536,7 @@ func TestDNSTestOneClick(t *testing.T) {
 	if job.Status != history.StatusSuccess {
 		t.Fatalf("status %s (%s)", job.Status, job.Summary)
 	}
-	for _, want := range []string{"credentials work", "2 zone(s) visible", "acme-webui-"} {
+	for _, want := range []string{"credentials work", "2 zone(s) visible", "_acme-challenge.acme-webui-"} {
 		if !strings.Contains(job.Summary, want) {
 			t.Errorf("summary %q does not contain %q", job.Summary, want)
 		}
@@ -545,7 +545,7 @@ func TestDNSTestOneClick(t *testing.T) {
 		t.Errorf("summary %q should prefer the zone of a managed certificate", job.Summary)
 	}
 	logText := readFile(t, job.LogPath)
-	if !strings.Contains(logText, "fake add acme-webui-") {
+	if !strings.Contains(logText, "fake add _acme-challenge.acme-webui-") {
 		t.Errorf("log does not show the TXT write: %s", logText)
 	}
 	// A DNS test is not a rotation: no push.

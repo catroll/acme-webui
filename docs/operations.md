@@ -187,14 +187,17 @@ The test lists the zones the credentials can see (Aliyun `DescribeDomains`,
 Cloudflare `/zones`), which alone proves the credentials authenticate and have
 the right permission. It then picks a zone - preferring one that already carries
 a certificate from this panel - writes a random record
-`acme-webui-<random>.<zone>`, waits until the TXT value resolves through
-DNS-over-HTTPS (the same check acme.sh runs before issuing), and removes it. No
+`_acme-challenge.acme-webui-<random>.<zone>`, waits until the TXT value resolves
+through DNS-over-HTTPS (the same check acme.sh runs before issuing), and removes
+it. The record sits under the `_acme-challenge` label - the name ACME actually
+queries - with a random host below it, so a challenge name that is CNAMEd
+elsewhere or shadowed by a delegation fails the test instead of passing it. No
 domain has to be typed and no ACME traffic is generated. Hooks without a zone
 listing API fall back to a domain from a certificate using them; if there is
 none, the test explains that it cannot run. If the process is interrupted
-between writing and removing, the `acme-webui-<random>` record is left behind and
-can be deleted by hand. The job log carries the provider's own error when the
-test fails.
+between writing and removing, the `_acme-challenge.acme-webui-<random>` record is
+left behind and can be deleted by hand. The job log carries the provider's own
+error when the test fails.
 
 **Logs.** The acme.sh log page supports tail (100-5000 lines), case-insensitive
 filter, download, and rotation to `.1/.2/.3`. Only files named like the live log

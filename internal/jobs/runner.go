@@ -297,7 +297,11 @@ func (r *Runner) dnsTest(ctx context.Context, hook string) (*dnsTestOutcome, acm
 		// certificate used: it is the zone the operator actually cares about.
 		zone = chooseZone(zones, r.certDomainsForHook(ctx, ""))
 	}
-	outcome.record = "acme-webui-" + randomHex(4) + "." + zone
+	// Probe the name ACME actually queries: the _acme-challenge label under the
+	// zone, with a random host below it so the record cannot collide with a real
+	// validation. A TXT under any other label would pass even when the challenge
+	// name is CNAMEd elsewhere or shadowed by a delegation.
+	outcome.record = "_acme-challenge.acme-webui-" + randomHex(4) + "." + zone
 	result := r.client.TestDNSRecord(ctx, hook, outcome.record, newTXTValue(), env, 120*time.Second)
 	return outcome, result
 }
