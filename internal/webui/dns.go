@@ -37,11 +37,21 @@ type dnsView struct {
 	basePage
 	Providers   []dnsProviderView
 	Detected    []detectedProvider
+	UsedBy      []hookUsage
 	Hooks       []acme.DNSHook
 	Selected    *acme.DNSHook
 	SelectedSet map[string]string
 	Account     map[string]bool
 	ConfigPath  string
+}
+
+// hookUsage is one DNS hook that certificates actually depend on: the hook is
+// recorded per certificate, so this list is the migration state of the host.
+type hookUsage struct {
+	Hook  string
+	Title string
+	Certs []string
+	State string
 }
 
 func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +89,30 @@ func (s *Server) dnsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	view.Detected = detectFromAccountConf(hooks, account, configured)
+
+	if certs, err := s.client.List(r.Context()); err == nil {
+		byHook := map[string][]string{}
+		for _, c := range certs {
+			if c.DNSHook == "" {
+				continue
+			}
+			byHook[c.DNSHook] = append(byHook[c.DNSHook], c.Domain+" ("+c.KeyLength+")")
+		}
+		names := make([]string, 0, len(byHook))
+		for name := range byHook {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			item := hookUsage{Hook: name, Title: name, Certs: byHook[name], State: hookStateMissing}
+			if hook, found := byName[name]; found {
+				item.Title = hook.Title
+				item.State = dnsHookState(hook, current, account)
+			}
+			sort.Strings(item.Certs)
+			view.UsedBy = append(view.UsedBy, item)
+		}
+	}
 
 	if name := r.URL.Query().Get("hook"); name != "" {
 		if hook, ok := byName[name]; ok {

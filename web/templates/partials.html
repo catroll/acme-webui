@@ -25,3 +25,11 @@
   <div>{{.}}</div>
 </div>
 {{end}}
+
+{{define "hookBadge"}}
+{{if eq . "panel"}}<span class="badge text-bg-success">credentials stored</span>
+{{else if eq . "account"}}<span class="badge text-bg-info">from account.conf</span>
+{{else if eq . "missing"}}<span class="badge text-bg-warning">no credentials</span>
+{{else if eq . "unknown"}}<span class="badge text-bg-secondary">unknown</span>
+{{else}}<span class="badge text-bg-secondary">unknown</span>{{end}}
+{{end}}

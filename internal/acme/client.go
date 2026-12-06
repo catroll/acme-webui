@@ -63,6 +63,10 @@ type Cert struct {
 	Issuer    string    `json:"issuer"`
 	Serial    string    `json:"serial"`
 	Names     []string  `json:"names"`
+	// DNSHook is the acme.sh hook recorded in Le_Webroot, e.g. dns_cf. It is
+	// what renewals keep using, so it is the provider a certificate actually
+	// depends on.
+	DNSHook string `json:"dns_hook,omitempty"`
 	// Dir is the certificate directory inside the acme.sh home.
 	Dir string `json:"-"`
 	// DetailError records why the certificate could not be parsed; the list
@@ -118,6 +122,10 @@ type IssueRequest struct {
 	KeyLength string
 	Server    string
 	DNSHook   string
+	// Force re-issues even when acme.sh would report the domains unchanged.
+	// Changing the DNS hook needs it: the hook is recorded per certificate and
+	// only a new order rewrites Le_Webroot.
+	Force bool
 	// Env carries provider credentials for this run.
 	Env []string
 }
@@ -305,6 +313,9 @@ func parseACMEListTime(raw string) time.Time {
 // acme.sh per-domain configuration.
 func (c *Client) Enrich(cert *Cert, now time.Time) {
 	cert.Dir = c.CertDir(cert.Domain, cert.ECC)
+	if conf, err := c.Conf(cert.Domain, cert.ECC); err == nil {
+		cert.DNSHook = conf["Le_Webroot"]
+	}
 	pemPath := filepath.Join(cert.Dir, "fullchain.cer")
 	if data, err := os.ReadFile(pemPath); err == nil {
 		if parsed, err := ParseLeafLet(data); err == nil {
@@ -443,6 +454,9 @@ func (c *Client) Issue(ctx context.Context, req IssueRequest) Result {
 	}
 	if req.Server != "" {
 		args = append(args, "--server", req.Server)
+	}
+	if req.Force {
+		args = append(args, "--force")
 	}
 	return c.RunMutating(ctx, req.Env, args...)
 }

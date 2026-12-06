@@ -88,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /certs", s.certsIssue)
 	mux.HandleFunc("GET /certs/{domain}/{key}", s.certDetail)
 	mux.HandleFunc("POST /certs/{domain}/{key}/renew", s.certRenew)
+	mux.HandleFunc("POST /certs/{domain}/{key}/provider", s.certChangeProvider)
 	mux.HandleFunc("POST /certs/{domain}/{key}/remove", s.certRemove)
 	mux.HandleFunc("GET /certs/{domain}/{key}/files/{name}", s.certFile)
 

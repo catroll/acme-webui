@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"acme-webui/internal/acme"
+	"acme-webui/internal/config"
 	"acme-webui/internal/history"
 	"acme-webui/internal/jobs"
 	"acme-webui/internal/scheduler"
@@ -145,9 +146,61 @@ type certsView struct {
 	Hooks        []acme.DNSHook
 	Configured   map[string]bool
 	AccountCreds map[string]bool
+	HookState    map[string]string
 	DefaultKey   string
 	DefaultCA    string
 	Form         issueForm
+}
+
+// Where a certificate's DNS hook gets its credentials from. A hook that is
+// still recorded on a certificate but has no credentials is what a migration
+// leaves behind, and the renewal then fails with the provider's own error.
+const (
+	hookStatePanel   = "panel"   // a credential set stored on the DNS API page
+	hookStateAccount = "account" // acme.sh account.conf holds the documented keys
+	hookStateMissing = "missing" // nothing to authenticate with
+	hookStateUnknown = "unknown" // the hook documents no options
+)
+
+// dnsHookState reports where a hook's credentials would come from.
+func dnsHookState(hook acme.DNSHook, current config.Config, account map[string]bool) string {
+	if _, ok := current.DNSProviderByHook(hook.Name); ok {
+		return hookStatePanel
+	}
+	if len(hook.Options) == 0 {
+		return hookStateUnknown
+	}
+	for _, opt := range hook.Options {
+		if account[opt.Name] {
+			return hookStateAccount
+		}
+	}
+	return hookStateMissing
+}
+
+// hookStates maps every known hook to its credential state.
+func hookStates(hooks []acme.DNSHook, current config.Config, account map[string]bool) map[string]string {
+	out := make(map[string]string, len(hooks))
+	for _, h := range hooks {
+		out[h.Name] = dnsHookState(h, current, account)
+	}
+	return out
+}
+
+// zoneFor reports which managed zone covers a name, so a wildcard or a
+// subdomain matches its parent zone.
+func zoneFor(zones []string, name string) (string, bool) {
+	name = strings.ToLower(strings.TrimPrefix(name, "*."))
+	for _, zone := range zones {
+		zone = strings.ToLower(strings.TrimPrefix(zone, "*."))
+		if zone == "" {
+			continue
+		}
+		if name == zone || strings.HasSuffix(name, "."+zone) {
+			return zone, true
+		}
+	}
+	return "", false
 }
 
 func (s *Server) certsPage(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +229,7 @@ func (s *Server) renderCerts(w http.ResponseWriter, r *http.Request, status int,
 	for _, p := range current.DNSProviders {
 		view.Configured[p.Hook] = true
 	}
+	view.HookState = hookStates(view.Hooks, current, view.AccountCreds)
 	if message != "" {
 		view.FlashKind, view.FlashMsg = "danger", message
 	}
@@ -280,6 +334,9 @@ func (s *Server) certDetail(w http.ResponseWriter, r *http.Request) {
 		ActiveJob   *history.Job
 		NotifyOn    bool
 		NotifyTopic string
+		ChangeHooks []acme.DNSHook
+		Hook        string
+		HookState   map[string]string
 	}{
 		basePage: s.base(r, domain, "certs"),
 		Cert:     cert,
@@ -290,8 +347,141 @@ func (s *Server) certDetail(w http.ResponseWriter, r *http.Request) {
 	if active, err := s.hist.ActiveForDomain(domain, ecc); err == nil {
 		view.ActiveJob = &active
 	}
+	hooks, _ := s.client.DNSHooks()
+	view.Hook = view.Conf["Le_Webroot"]
+	view.HookState = hookStates(hooks, current, s.client.AccountConfCredentials())
+	// Only providers that could actually take the certificate over: a hook with
+	// no credentials would fail the order, and acme.sh ships over a hundred.
+	for _, hook := range hooks {
+		state := view.HookState[hook.Name]
+		if hook.Name == view.Hook || state == hookStatePanel || state == hookStateAccount {
+			view.ChangeHooks = append(view.ChangeHooks, hook)
+		}
+	}
 	view.NotifyOn, view.NotifyTopic = current.Notify.NotifyEnabled(), current.Notify.Ntfy.Topic
 	s.render(w, r, "cert_detail", http.StatusOK, view)
+}
+
+// certChangeProvider reissues a certificate through a different DNS hook. The
+// hook is recorded per certificate in Le_Webroot and only a new order rewrites
+// it, so this is an issue with --force, not a renewal. The alternative names
+// and the key type of the existing certificate are reused so the reissue
+// replaces it instead of adding a second directory.
+func (s *Server) certChangeProvider(w http.ResponseWriter, r *http.Request) {
+	domain, ecc, ok := s.certParams(w, r)
+	if !ok {
+		return
+	}
+	back := "/certs/" + certPath(domain, ecc)
+	hookName := strings.TrimSpace(r.FormValue("dns_hook"))
+	hooks, err := s.client.DNSHooks()
+	if err != nil {
+		s.redirect(w, r, back, "danger", "cannot read the acme.sh dnsapi directory: "+err.Error())
+		return
+	}
+	var hook *acme.DNSHook
+	for i := range hooks {
+		if hooks[i].Name == hookName {
+			hook = &hooks[i]
+			break
+		}
+	}
+	if hook == nil {
+		s.redirect(w, r, back, "danger", "unknown DNS provider "+hookName)
+		return
+	}
+
+	ctx := r.Context()
+	cert, err := s.client.Find(ctx, domain, ecc)
+	if err != nil {
+		s.renderError(w, r, http.StatusNotFound, "certificate not found: "+err.Error())
+		return
+	}
+	conf, err := s.client.Conf(domain, ecc)
+	if err != nil {
+		s.renderError(w, r, http.StatusNotFound, "cannot read the acme.sh configuration: "+err.Error())
+		return
+	}
+	current := s.cfg.Current()
+	from := conf["Le_Webroot"]
+	if from == hookName {
+		s.redirect(w, r, back, "warn", domain+" already renews through "+hookName)
+		return
+	}
+	if state := dnsHookState(*hook, current, s.client.AccountConfCredentials()); state == hookStateMissing {
+		s.redirect(w, r, back, "warn",
+			"no credentials are stored for "+hookName+"; save them on the DNS API page first, otherwise the order fails")
+		return
+	}
+
+	keyLength := conf["Le_Keylength"]
+	if keyLength == "" {
+		keyLength = cert.KeyLength
+	}
+	if err := validKeyLength(keyLength); err != nil {
+		s.redirect(w, r, back, "danger", "the certificate records an unusable key length: "+keyLength)
+		return
+	}
+	if busy, err := s.busyJob(domain, ecc); err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	} else if busy {
+		s.redirect(w, r, back, "warn", "an operation is already queued for "+domain)
+		return
+	}
+
+	// The order fails at the DNS-01 round if the provider cannot see the zone.
+	// Check that first: this is the mistake a half-finished migration leaves
+	// behind (certificate of a zone that moved, credentials of the old one).
+	if provider, ok := current.DNSProviderByHook(hookName); ok {
+		zones, err := s.client.ListZones(ctx, hookName, provider.CredentialEnv())
+		switch {
+		case errors.Is(err, acme.ErrZoneListUnsupported):
+			// Unknown provider API: the order itself has to prove it.
+		case err != nil:
+			s.redirect(w, r, back, "warn",
+				"cannot list the zones "+hookName+" manages: "+err.Error()+"; check the credentials on the DNS API page")
+			return
+		default:
+			names := append([]string{cert.Domain}, cert.SANs...)
+			covered := false
+			for _, name := range names {
+				if _, ok := zoneFor(zones, name); ok {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				s.redirect(w, r, back, "warn", hookName+" manages no zone for "+cert.Domain+
+					"; move the zone to this provider first, or use credentials that cover it")
+				return
+			}
+		}
+	}
+
+	req := &acme.IssueRequest{
+		Domain:    domain,
+		AltNames:  cert.SANs,
+		KeyLength: keyLength,
+		Server:    serverFromAPI(conf["Le_API"], current.ACME.DefaultCA),
+		DNSHook:   hookName,
+		Force:     true,
+	}
+	if provider, ok := current.DNSProviderByHook(hookName); ok {
+		req.Env = provider.CredentialEnv()
+	}
+	job, err := s.runner.Submit(ctx, jobs.Request{
+		Kind: jobs.KindIssue, Trigger: jobs.TriggerManual, Actor: s.identity(r),
+		Domain: domain, ECC: ecc, Force: true, Issue: req,
+	})
+	if err != nil {
+		s.redirect(w, r, back, "danger", "cannot start the reissue: "+err.Error())
+		return
+	}
+	s.logger.Info("dns provider change queued", "domain", domain, "ecc", ecc,
+		"from", from, "to", hookName, "actor", s.identity(r))
+	s.redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), "info",
+		"reissuing "+domain+" through "+hookName+" (forced, same names and key); renewals keep the new provider")
 }
 
 func (s *Server) certRenew(w http.ResponseWriter, r *http.Request) {

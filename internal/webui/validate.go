@@ -81,6 +81,26 @@ func validServer(v string) error {
 	return nil
 }
 
+// caAPIURLs maps the directory URL acme.sh stores in Le_API back to the alias
+// the form uses, so a reissue keeps the CA the certificate was issued from.
+var caAPIURLs = map[string]string{
+	"https://acme-v02.api.letsencrypt.org/directory":         "letsencrypt",
+	"https://acme-staging-v02.api.letsencrypt.org/directory": "letsencrypt_test",
+}
+
+// serverFromAPI returns the --server value for a stored Le_API. An unknown
+// https directory is passed through unchanged (acme.sh accepts URLs); anything
+// else falls back to the configured default CA.
+func serverFromAPI(api, fallback string) string {
+	if alias, ok := caAPIURLs[api]; ok {
+		return alias
+	}
+	if strings.HasPrefix(api, "https://") {
+		return api
+	}
+	return fallback
+}
+
 func validPriority(v string) error {
 	switch v {
 	case "", "min", "low", "default", "high", "max", "urgent":

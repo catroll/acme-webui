@@ -103,6 +103,45 @@
 
   <div class="col-12 col-xl-4">
     <div class="card mb-4">
+      <div class="card-header">DNS provider</div>
+      <div class="card-body">
+        <p class="small mb-2">
+          Renews through
+          {{if .Hook}}<code>{{.Hook}}</code> {{template "hookBadge" (index .HookState .Hook)}}
+          {{else}}<span class="text-warning-emphasis">no hook recorded</span>{{end}}
+        </p>
+        {{if eq (index .HookState .Hook) "missing"}}
+        <div class="alert alert-warning py-2 small mb-2">
+          No credentials are stored for <code>{{.Hook}}</code>: the next renewal fails with this
+          provider's own error. Save them on the <a href="/dns">DNS API</a> page, or move the
+          certificate to another provider.
+        </div>
+        {{end}}
+        <form method="post" action="/certs/{{.Cert.Domain}}/{{if .Cert.ECC}}ecc{{else}}rsa{{end}}/provider"
+              class="vstack gap-2"
+              data-confirm="Reissue {{.Cert.Domain}} through the selected provider? It keeps the current names and key type, but consumes one issuance and replaces the certificate.">
+          {{template "csrf" $}}
+          <label class="form-label small mb-0" for="providerPick">Reissue through</label>
+          <select class="form-select form-select-sm font-monospace" id="providerPick" name="dns_hook" required>
+            {{range .ChangeHooks}}
+            <option value="{{.Name}}" {{if eq .Name $.Hook}}selected{{end}}>
+              {{.Name}} &mdash; {{.Title}} &mdash; {{index $.HookState .Name}}
+            </option>
+            {{else}}
+            <option value="">no provider has credentials yet</option>
+            {{end}}
+          </select>
+          <button class="btn btn-sm btn-outline-primary" type="submit">Change provider</button>
+        </form>
+        <p class="small text-body-secondary mt-2 mb-0">
+          The hook is stored per certificate (<code>Le_Webroot</code>) and renewals keep it, so
+          switching is a forced reissue with the same names and key, not a renewal. The new hook
+          must have credentials first.
+        </p>
+      </div>
+    </div>
+
+    <div class="card mb-4">
       <div class="card-header">acme.sh configuration</div>
       <div class="table-responsive">
         <table class="table table-sm mb-0">

@@ -156,6 +156,42 @@
         {{end}}
       </div>
     </div>
+
+    <div class="card mt-4">
+      <div class="card-header">Certificates by provider</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>Hook</th><th>Certificates</th><th>Credentials</th></tr></thead>
+          <tbody>
+          {{range .UsedBy}}
+            <tr>
+              <td>
+                <code class="small">{{.Hook}}</code>
+                <div class="small text-body-secondary">{{.Title}}</div>
+              </td>
+              <td class="small">
+                {{range .Certs}}<span class="badge text-bg-light border font-monospace me-1">{{.}}</span>{{end}}
+              </td>
+              <td class="small">
+                {{template "hookBadge" .State}}
+                {{if eq .State "missing"}}
+                <div class="text-warning-emphasis">their renewals fail until credentials exist</div>
+                {{end}}
+              </td>
+            </tr>
+          {{else}}
+            <tr><td colspan="3">{{template "empty" "acme.sh records no DNS hook on any certificate."}}</td></tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+      <div class="card-footer small text-body-secondary">
+        Read from each certificate's <code>Le_Webroot</code>. A certificate stays on the hook it was
+        issued with until it is reissued, so a zone that changed DNS host keeps the old provider here
+        until the certificate is moved. "Credentials stored" means present, not verified: run
+        <em>Test</em> on the provider to prove they still work.
+      </div>
+    </div>
   </div>
 
   <div class="col-12 col-xxl-5">

@@ -13,6 +13,7 @@ import (
 	"acme-webui/internal/acme"
 	"acme-webui/internal/config"
 	"acme-webui/internal/history"
+	"acme-webui/internal/jobs"
 )
 
 func TestPagesRender(t *testing.T) {
@@ -774,5 +775,184 @@ func TestHealthz(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("state dir check missing: %+v", payload.Checks)
+	}
+}
+
+func TestCertsPageShowsDNSProviderState(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, body := h.get("/certs")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, "dns_ali") {
+		t.Fatalf("certificate list does not show the hook:\n%.600s", body)
+	}
+	// The hook script documents Ali_Key/Ali_Secret and nothing is stored yet.
+	if !strings.Contains(body, "no credentials") {
+		t.Errorf("certificate list does not warn about the missing credentials")
+	}
+	if _, body = h.get("/certs/old.example/rsa"); !strings.Contains(body, "No credentials are stored") {
+		t.Errorf("certificate page does not warn about the missing credentials")
+	}
+	if !strings.Contains(body, "Change provider") {
+		t.Errorf("certificate page has no change-provider action")
+	}
+
+	// Storing the credentials on the DNS API page clears the warning.
+	if resp, _ := h.post("/dns", url.Values{
+		"hook": {"dns_ali"}, "cred_Ali_Key": {"k"}, "cred_Ali_Secret": {"s"},
+	}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save dns status %d", resp.StatusCode)
+	}
+	if _, body = h.get("/certs"); !strings.Contains(body, "credentials stored") {
+		t.Errorf("certificate list does not show the stored credentials")
+	}
+	if _, body = h.get("/certs/old.example/rsa"); strings.Contains(body, "No credentials are stored") {
+		t.Errorf("certificate page still warns after the credentials were stored")
+	}
+}
+
+func TestDNSProviderPageListsCertificatesPerHook(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, body := h.get("/dns")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, "Certificates by provider") {
+		t.Fatalf("DNS page has no per-provider certificate list")
+	}
+	for _, want := range []string{"old.example (2048)", "fresh.example (ec-256)", "their renewals fail"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("DNS page does not contain %q", want)
+		}
+	}
+}
+
+func TestChangeDNSProviderReissuesWithSameNamesAndKey(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.DNSProviders = []config.DNSProvider{{
+			Hook: "dns_cf", Credentials: map[string]string{"CF_Token": "cf-token"},
+		}}
+	})
+	// Let the Cloudflare stub manage the zone of the certificate under test.
+	h.cf.mu.Lock()
+	h.cf.zones = append(h.cf.zones, "fresh.example")
+	h.cf.mu.Unlock()
+
+	before := h.jobCount()
+	resp, body := h.post("/certs/fresh.example/ecc/provider", url.Values{"dns_hook": {"dns_cf"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/jobs/") {
+		t.Fatalf("redirect to %q, want a job page", loc)
+	}
+	if h.jobCount() != before+1 {
+		t.Fatalf("expected exactly one job, got %d new", h.jobCount()-before)
+	}
+	job := h.lastJob(t)
+	if job.Kind != jobs.KindIssue {
+		t.Errorf("job kind %q, want an issue job", job.Kind)
+	}
+	if job.Status != history.StatusSuccess {
+		t.Fatalf("job status %s (%s)", job.Status, job.Summary)
+	}
+	if job.Domain != "fresh.example" || !job.ECC {
+		t.Errorf("job domain/key = %s/%t", job.Domain, job.ECC)
+	}
+	calls := readFile(t, filepath.Join(h.state, "calls.log"))
+	for _, want := range []string{
+		"--issue", "--dns dns_cf", "-d fresh.example", "-d www.fresh.example",
+		"--keylength ec-256", "--server letsencrypt", "--force",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("acme.sh was not called with %q:\n%s", want, calls)
+		}
+	}
+}
+
+func TestChangeDNSProviderRefusals(t *testing.T) {
+	// No credentials for dns_cf: refuse before spending an order.
+	h := newHarness(t, nil)
+	before := h.jobCount()
+	if resp, body := h.post("/certs/fresh.example/ecc/provider", url.Values{"dns_hook": {"dns_cf"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if h.jobCount() != before {
+		t.Errorf("a job was queued without credentials")
+	}
+
+	// Unknown hook: refused.
+	if resp, _ := h.post("/certs/fresh.example/ecc/provider", url.Values{"dns_hook": {"dns_nope"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("unknown hook: status %d, want a redirect", resp.StatusCode)
+	}
+	if h.jobCount() != before {
+		t.Errorf("a job was queued for an unknown hook")
+	}
+
+	// Same hook: nothing to do.
+	h2 := newHarness(t, func(c *config.Config) {
+		c.DNSProviders = []config.DNSProvider{{
+			Hook: "dns_ali", Credentials: map[string]string{"Ali_Key": "k", "Ali_Secret": "s"},
+		}}
+	})
+	if resp, _ := h2.post("/certs/fresh.example/ecc/provider", url.Values{"dns_hook": {"dns_ali"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("same hook: status %d, want a redirect", resp.StatusCode)
+	}
+	if h2.jobCount() != 0 {
+		t.Errorf("a job was queued although the hook did not change")
+	}
+}
+
+func TestChangeDNSProviderRefusesUncoveredZone(t *testing.T) {
+	// The certificate's zone is not in the provider account: acme.sh would
+	// only fail at the DNS-01 round, so the panel refuses before ordering.
+	h := newHarness(t, func(c *config.Config) {
+		c.DNSProviders = []config.DNSProvider{{
+			Hook: "dns_cf", Credentials: map[string]string{"CF_Token": "cf-token"},
+		}}
+	})
+	h.cf.mu.Lock()
+	h.cf.zones = []string{"elsewhere.test"}
+	h.cf.mu.Unlock()
+
+	before := h.jobCount()
+	resp, _ := h.post("/certs/fresh.example/ecc/provider", url.Values{"dns_hook": {"dns_cf"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status %d, want a redirect", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/certs/fresh.example/ecc" {
+		t.Errorf("redirect to %q, want the certificate page", loc)
+	}
+	if h.jobCount() != before {
+		t.Errorf("a job was queued for a zone the provider does not manage")
+	}
+	if calls, err := os.ReadFile(filepath.Join(h.state, "calls.log")); err == nil && strings.Contains(string(calls), "--issue") {
+		t.Errorf("acme.sh was invoked anyway:\n%s", calls)
+	}
+}
+
+func TestZoneFor(t *testing.T) {
+	zones := []string{"d3v.cn", "Example.COM"}
+	cases := []struct {
+		name string
+		want string
+		ok   bool
+	}{
+		{"d3v.cn", "d3v.cn", true},
+		{"*.d3v.cn", "d3v.cn", true},
+		{"learning.d3v.cn", "d3v.cn", true},
+		{"hosts.d3v.cn", "d3v.cn", true},
+		{"*.eqr.hosts.d3v.cn", "d3v.cn", true},
+		{"example.com", "example.com", true},
+		{"www.example.com", "example.com", true},
+		{"notd3v.cn", "", false},
+		{"d3v.cn.evil.test", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := zoneFor(zones, tc.name)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("zoneFor(%q) = %q,%t, want %q,%t", tc.name, got, ok, tc.want, tc.ok)
+		}
 	}
 }

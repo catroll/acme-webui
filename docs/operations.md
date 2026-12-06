@@ -165,6 +165,23 @@ acme.sh setup is visible instead of silently absent from the panel. A provider
 whose credentials exist in neither place still appears in the issue form;
 acme.sh will fail the challenge and the job log says why.
 
+**Moving a certificate to another provider.** The hook is recorded per
+certificate in `Le_Webroot`, and a renewal reuses it, so moving a certificate
+(for example after its zone changed DNS host) is a forced reissue rather than a
+renewal. The certificate page's **DNS provider** card shows the hook the
+certificate renews through, its credential state, and a **Change provider**
+select. The panel reissues with `--dns <hook> --force` and reuses the stored
+alternative names, key type and CA, so the same certificate directory is
+replaced instead of a second one appearing. A provider with no credentials is
+refused before an order is created; the same hook is refused as a no-op.
+
+**Migration state.** Both the certificate list and the DNS API page show, per
+certificate, which hook it will renew through and whether that hook has
+credentials - the panel's own set, or the keys acme.sh keeps in `account.conf`.
+A hook that certificates still point at but that has no credentials is flagged,
+because those renewals fail. "Credentials stored" means present, not valid: use
+**Test** to prove they still authenticate.
+
 **Testing a provider.** Every managed provider has a one-click **Test** button.
 The test lists the zones the credentials can see (Aliyun `DescribeDomains`,
 Cloudflare `/zones`), which alone proves the credentials authenticate and have
